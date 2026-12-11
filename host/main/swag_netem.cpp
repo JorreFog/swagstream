@@ -2,7 +2,9 @@
 // Downlink (host -> client): rate limit with a FIFO queue (drop-tail at --queue-ms), Gilbert-Elliott bursty
 // loss, base delay + in-order jitter. Uplink: same delay/jitter and random loss.
 //   swag-netem --listen 9910 --to 127.0.0.1:9900 [--loss 0.01] [--burst 1] [--delay-ms 1.5] [--jitter-ms 0.5]
-//              [--rate-mbps 0] [--queue-ms 20] [--seed N]
+//              [--rate-mbps 0] [--queue-ms 20] [--seed N] [--gap-every-s S --gap-ms M]
+//   --gap-every-s/--gap-ms: every S seconds hold all downlink packets for M ms, then release them as one burst
+//   (a Wi-Fi stall: nothing is lost, everything arrives late and back-to-back).
 #include <poll.h>
 
 #include <cstdio>
@@ -28,6 +30,7 @@ struct Pkt {
 int main(int argc, char** argv) {
     uint16_t listen = 9910;
     std::string to = "127.0.0.1:9900";
+    double gap_every_s = 0, gap_ms = 0;
     double loss = 0, burst = 1, delay_ms = 1.5, jitter_ms = 0, rate_mbps = 0, queue_ms = 20;
     unsigned seed = 1;
     for (int i = 1; i + 1 < argc; i += 2) {
@@ -42,6 +45,8 @@ int main(int argc, char** argv) {
         else if (a == "--rate-mbps") rate_mbps = std::stod(v);
         else if (a == "--queue-ms") queue_ms = std::stod(v);
         else if (a == "--seed") seed = unsigned(std::stoul(v));
+        else if (a == "--gap-every-s") gap_every_s = std::stod(v);
+        else if (a == "--gap-ms") gap_ms = std::stod(v);
     }
     auto c = to.rfind(':');
     SockAddr host;
@@ -70,6 +75,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "swag-netem :%u -> %s loss %.3f burst %.1f delay %.2f ms jitter %.2f ms rate %.0f Mbit/s\n",
                  listen, to.c_str(), loss, burst, delay_ms, jitter_ms, rate_mbps);
     uint8_t buf[65536];
+    const uint64_t start_us = now_us();
+    uint64_t next_gap = gap_every_s > 0 ? start_us + uint64_t(gap_every_s * 1e6) : UINT64_MAX, gap_end = 0, n_gaps = 0;
     for (;;) {
         uint64_t now = now_us();
         int timeout = 5;
@@ -112,6 +119,12 @@ int main(int argc, char** argv) {
                 ready = link_busy;
             }
             uint64_t t = ready + uint64_t(delay_ms * 1000 + U(rng) * jitter_ms * 1000);
+            if (now >= next_gap) {  // start a stall: everything until gap_end leaves at gap_end, in order
+                gap_end = now + uint64_t(gap_ms * 1000);
+                next_gap += uint64_t(gap_every_s * 1e6);
+                std::fprintf(stderr, "swag-netem: gap %lu: holding downlink %.0f ms\n", (unsigned long)++n_gaps, gap_ms);
+            }
+            if (now < gap_end) t = std::max(t, gap_end);
             t = std::max(t, last_arrival_down);
             last_arrival_down = t;
             q.push({t, ++order, true, std::vector<uint8_t>(buf, buf + n)});
