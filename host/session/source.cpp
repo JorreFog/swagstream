@@ -43,7 +43,7 @@ namespace {
 
 class SyntheticSource final : public FrameSource {
 public:
-    explicit SyntheticSource(const SourceConfig& c) : c_(c), kbps_(c.bitrate_kbps) {}
+    explicit SyntheticSource(const SourceConfig& c) : c_(c), kbps_(c.bitrate_kbps), color_(c.color) {}
     ~SyntheticSource() override { stop(); }
     bool start(SliceFn fn, std::string*) override {
         fn_ = std::move(fn);
@@ -64,8 +64,13 @@ public:
     void request_keyframe() override { force_idr_ = true; }
     void set_bitrate(uint32_t kbps) override { kbps_ = kbps; }
     void set_marker(bool) override {}
+    bool set_color(int color) override {
+        color_ = color;
+        force_idr_ = true;
+        return true;
+    }
     std::string describe() const override {
-        return std::string(c_.color == 2 ? "HDR10 " : "") + "synthetic " + std::to_string(c_.fps) + " fps, " + std::to_string(c_.slices) + " slices";
+        return std::string(color_ == 2 ? "HDR10 " : "") + "synthetic " + std::to_string(c_.fps) + " fps, " + std::to_string(c_.slices) + " slices";
     }
 
 private:
@@ -117,7 +122,7 @@ private:
                 sl.size = len;
                 sl.detect_us = sl.capture_done_us = sl.encode_start_us = t0;
                 sl.encode_done_us = now_us();
-                sl.hdr = c_.color == 2;  // synthetic: auto = SDR
+                sl.hdr = color_ == 2;  // synthetic: auto = SDR
                 sl.transfer = sl.hdr ? 16 : 1;
                 fn_(sl);
                 off += len;
@@ -128,6 +133,7 @@ private:
     SliceFn fn_;
     std::atomic<bool> run_{false}, force_idr_{false};
     std::atomic<uint32_t> kbps_;
+    std::atomic<int> color_;
     std::thread th_;
     std::mutex mu_;
     bool have_ack_ = false;
@@ -196,6 +202,10 @@ public:
     double encode_p50_ms() const override { return p_->stats().encode_p50; }
     double encode_p99_ms() const override { return p_->stats().encode_p99; }
     double capture_p50_ms() const override { return p_->stats().detect_to_acquire_p50 + p_->stats().csc_p50; }
+    bool set_color(int color) override {
+        p_->set_color(ColorMode(color));
+        return true;
+    }
     void set_display(float mx, float avg, float mn) override {
         DisplayVolume d;
         d.max_nits = mx;

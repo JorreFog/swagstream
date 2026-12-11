@@ -49,6 +49,8 @@ public:
     virtual void set_bitrate(uint32_t kbps) = 0;
     virtual void set_marker(bool on) = 0;
     virtual std::string describe() const = 0;
+    // Live colour change (0 auto, 1 SDR, 2 HDR); next frame is an IDR. false = not supported -> restart the source.
+    virtual bool set_color(int color) { (void)color; return false; }
     virtual void set_display(float max_nits, float avg_nits, float min_nits) { (void)max_nits, (void)avg_nits, (void)min_nits; }
     virtual double encode_p50_ms() const { return 0; }
     virtual double encode_p99_ms() const { return 0; }

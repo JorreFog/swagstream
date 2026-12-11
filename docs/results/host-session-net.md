@@ -111,7 +111,7 @@ The ffprobe checks were cross-checked on an x265 HDR10 reference file, which giv
 STREAM_CONFIG 1 is a pre-encode guess (P3 mastering, MaxFALL 210). The first IDR's SEI then triggered
 HDR_METADATA from frame 1 (MaxFALL 203, BT.2020), and swag-recv logged it.
 
-**Toggle timing.**
+**Toggle timing (before set_color, superseded below).**
 - Synthetic source: SDR↔HDR toggles at 2 s and 4 s, 0 frames lost, source restart 1.4-5.6 ms.
 - Real pipeline: the restart takes 219 ms (no video during it). That is acceptable for a settings toggle but
   visible; a live `set_color()` on VideoPipeline would remove it (asked of host-capture-encode).
@@ -133,8 +133,30 @@ This reproduces the 12-37 ms stalls without RT and removes them with SCHED_FIFO.
 
 - This user already has RLIMIT_RTPRIO 99, so pthread SCHED_FIFO works without CAP_SYS_NICE. swagstreamd now asks
   for it by default (`--no-rt` turns it off); the VideoPipeline thread already asks for FIFO 10 itself.
-- **Not measured:** the same A/B on the NVENC test-pattern path. The GPU went into NV_ERR_RESET_REQUIRED at
-  19:35 (another agent's realtime Vulkan queue test). vkCreateDevice failed with -3, so it must wait for the reboot.
+
+**NVENC test-pattern path (after the reboot, 19:50).** Same 16-spinner load, 15 s each. The baseline forces
+`prlimit --rtprio=0 --nice=0` plus `--no-rt`, so neither the pipeline thread nor mine can raise their priority.
+Only CPU scheduling is involved: no GPU queue priority.
+
+| Run | frames | send spread p50 / p99 / max | detect→encoded p50 / p99 | capture→complete p50 / p99 / max | > 5 ms |
+|---|---|---|---|---|---|
+| no load, FIFO | 1718 | 0.43 / 0.55 / 0.9 ms | 1.43 / 2.39 | 1.86 / 2.92 / 4.8 ms | 0 |
+| load, FIFO (run 1) | 1716 | 0.43 / 0.52 / 0.5 ms | 1.44 / 1.48 | 1.93 / 2.74 / 3.5 ms | 0 |
+| load, FIFO (run 2) | 1716 | 0.43 / 0.52 / 0.6 ms | 1.02 / 2.50 | 1.54 / 3.36 / 7.4 ms | 6 |
+| load, no RT (run 1) | 999 | 5.88 / 27.42 / 37.1 ms | 1.16 / 2.59 | 6.74 / 28.08 / 38.8 ms | 915 |
+| load, no RT (run 2) | 993 | 14.67 / 22.52 / 123.7 ms | 0.90 / 3.16 | 14.82 / 22.67 / 40.8 ms | 888 |
+
+Without RT, the pipeline thread also loses about 40 % of its frames under load (993-999 of 1716 delivered).
+SCHED_FIFO (the default: the pipeline asks for 10, swagstreamd's net thread for 9) keeps all frames with the
+send spread under 1 ms.
+
+## Live HDR switch (VideoPipeline::set_color)
+
+The client's HDR toggle now calls `set_color()` instead of re-creating the pipeline; the next frame is an IDR
+with the new VUI/SEI.
+- Measured on the client: the worst inter-frame gap at a switch is 10.3-11.5 ms, about one frame at 120 fps.
+  The old pipeline re-create took 219 ms.
+- `hdr_signalling.sh` still passes 10/10.
 
 ## Not done / next
 

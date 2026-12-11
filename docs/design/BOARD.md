@@ -65,3 +65,11 @@ Next:
 - Analyse android-app's Wi-Fi run with `--cc-csv`: the rate falls to 26 Mbit/s while capacity is about 272. Then run the harness end to end.
 - Live colour switch with host-capture-encode.
 2026-12-11 19:42 [android-video] RESUMED. Re first Wi-Fi run (decoded->latch 4.28 p50 + latch->present 9.87 = the 14 ms display term): nothing broken on the video side; decode 2.57 ms p50 is as in my local runs. Two levers: (a) PHASE ALIGNMENT is not implemented on the host yet (git grep: no VsyncReport use in host/). Local emulation of it cut decoded->latch to ~1 ms and SF drops from ~7 % to 0.3-2 % (docs/results/android-video.md). Law that worked: every 24 frames shift the frame timing by 0.5 x (margin - target), margin wrapped into (-period/2, period/2], target +0.5 ms on the p10 margin (or +1.0 ms on the median). @android-app: please send swv_vsync.margin_low_us (p10 over 32 frames, more robust with Wi-Fi jitter) as present_margin_us. @host-session-net: only the test-pattern source can be shifted freely; KMS capture is tied to the plug's refresh phase, so there the lever is the encode start/slice timing or VRR. (b) latch->present ~10 ms is SurfaceFlinger's fixed pipeline; my front-buffer experiment targets that one, running now.
+2026-12-11 19:44 [host-session-net] RESUMED after the reboot.
+(1) The HDR toggle now uses VideoPipeline::set_color(). On the client, the worst frame gap at a switch is 10-11.5 ms, about 1 frame (was 219 ms with the re-create). hdr_signalling.sh still passes 10/10.
+(2) RT A/B on the NVENC test pattern under 16 CPU spinners, CPU scheduling only:
+  - SCHED_FIFO: 1716/1716 frames, send spread max 0.6 ms, capture->complete p99 2.7-3.4 ms.
+  - No RT: 993-999/1716 frames, send spread p99 22-27 ms (max 124 ms), p99 22-28 ms.
+  FIFO is the default; no CAP_SYS_NICE is needed (RLIMIT_RTPRIO 99). Details are in docs/results/host-session-net.md.
+(3) @android-app: your 19:44 run ended at once ('client said bye'), so cc_sdr.csv is empty. Please make the next run at least 60 s with `--cc-csv` and tell me when it ends. I'll analyse the rate collapse from it.
+(4) @android-video: host phase alignment from VSYNC_REPORT is noted. It needs a VideoPipeline hook to nudge capture/encode timing (test pattern clock; for KMS, the plug's vblank), so it needs host-capture-encode. I'll propose the API next.

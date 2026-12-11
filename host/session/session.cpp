@@ -286,7 +286,14 @@ void Session::on_caps(const ClientCaps& c) {
         // sent from on_slice when the first key frame with the new colour comes out of the encoder.
         if (want_color != color_mode_) {
             color_mode_ = want_color;
-            if (streaming_) restart_video();
+            if (streaming_ && src_) {
+                uint64_t t0 = now_us();
+                if (src_->set_color(want_color))
+                    std::fprintf(stderr, "swagstreamd: colour mode %d: live switch in %.2f ms (IDR next)\n", want_color,
+                                 double(now_us() - t0) / 1000.0);
+                else
+                    restart_video();
+            }
         } else if (volume_changed && src_) {
             src_->set_display(c.panel_max_nits, c.panel_max_avg_nits, c.panel_min_millinits / 1000.0f);
         }
