@@ -11,7 +11,7 @@ android {
 
     defaultConfig {
         applicationId = "com.swagstream.client"
-        minSdk = 31          // Odin 2 Portal and AYN Thor run Android 13 (API 33)
+        minSdk = 33          // Odin 2 Portal + AYN Thor run Android 13; the video core needs API 33 (ASurfaceControl, ADPF)
         targetSdk = 34
         versionCode = 1
         versionName = "0.1.0"

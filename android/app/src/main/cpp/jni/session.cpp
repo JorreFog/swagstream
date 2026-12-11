@@ -116,6 +116,7 @@ void Session::on_marker(uint32_t frame_id, bool marker_on, int64_t t_detect_us, 
 }
 
 bool Session::dump_csv(const std::string& dir) {
+    dump_extra(dir);
     std::lock_guard lk(h_mu_);
     const std::string path = dir + "/harness.csv";
     FILE* f = std::fopen(path.c_str(), "w");

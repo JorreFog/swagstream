@@ -63,6 +63,8 @@ public:
 protected:
     Session();
     virtual void send_input_payload(const uint8_t* p, size_t n) = 0;
+    // extra per-session CSVs (frames, host timing) written next to harness.csv
+    virtual bool dump_extra(const std::string&) { return true; }
     // called by the video path when the marker cell flips (frame_id, detect time, present time)
     void on_marker(uint32_t frame_id, bool marker_on, int64_t t_detect_us, int64_t t_present_us);
 
