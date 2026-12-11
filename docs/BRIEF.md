@@ -29,3 +29,14 @@ end-to-end latency. Complete freedom over codecs, transport and protocol (GameSt
 - android/         Android client (phase 2)
 Repo-local git identity is set (JorreFog noreply). Never commit personal paths, emails or names
 (grep for joar|privaterelay|/home/ before committing).
+
+## HARD RULE: OLED burn-in on the Odin 2 Portal (owner, 2026-12-11)
+The Odin 2 Portal has an OLED panel. Every agent and every design must protect it:
+- Never leave a static image on screen for long: no keep-screen-on outside an active stream, let the screen
+  time out / turn it off (`adb shell input keyevent KEYCODE_SLEEP` or SOFT_SLEEP) after every test run.
+- Long tests (latency/soak runs) must use moving content, or run with the panel off/dimmed when the panel
+  is not what is being measured. Do not run the stream test pattern for minutes on end at full brightness.
+- Client UI: dark, no permanently static high-brightness elements; stats/perf overlays must be optional,
+  dim, and shift position slowly (pixel-shift) or auto-hide; no persistent bright logos/HUD.
+- Idle stream (host shows a static desktop) -> client must dim after a timeout.
+- Leave the device with the screen OFF when you finish anything that touched it.
