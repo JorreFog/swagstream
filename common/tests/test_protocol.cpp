@@ -109,3 +109,56 @@ TEST(discovery_roundtrip) {
     CHECK(DiscoveryProbe::decode(pb.data(), pb.size()).has_value());
     CHECK(!DiscoveryAnnounce::decode(pb.data(), pb.size()).has_value());
 }
+
+TEST(hdr_caps_config_metadata_roundtrip) {
+    ClientCaps c;
+    c.hdr = hdrbit::kHdr10 | hdrbit::kHlg;
+    c.panel_max_nits = 420;
+    c.panel_max_avg_nits = 210;
+    c.panel_min_millinits = 323;
+    c.panel_primaries = kPrimariesP3D65;
+    c.hdr_pref = HdrPref::Off;
+    auto d = ClientCaps::decode(c.encode());
+    CHECK(d.hdr == 3 && d.panel_max_nits == 420 && d.panel_max_avg_nits == 210 && d.panel_min_millinits == 323);
+    CHECK(d.panel_primaries == kPrimariesP3D65 && d.hdr_pref == HdrPref::Off);
+    // A pre-HDR client (caps end at want_fps_mhz, 40 B) decodes as "no HDR, pref auto".
+    auto b = c.encode();
+    b.resize(40);
+    auto old = ClientCaps::decode(b);
+    CHECK(old.hdr == 3 && old.panel_max_avg_nits == 0 && old.hdr_pref == HdrPref::Auto && old.panel_primaries[0] == 0);
+
+    MasteringDisplay md;
+    md.prim = kPrimariesBt2020;
+    md.max_lum = 4200000;
+    md.min_lum = 3230;
+    auto packed = md.pack();
+    // SEI order: G first
+    CHECK(ld16(&packed[0]) == kPrimariesBt2020[2] && ld16(&packed[8]) == kPrimariesBt2020[0]);
+    auto mu = MasteringDisplay::unpack(packed);
+    CHECK(mu.prim == kPrimariesBt2020 && mu.max_lum == 4200000 && mu.min_lum == 3230);
+
+    StreamConfig s;
+    s.dynamic_range = DynamicRange::Hdr10Pq;
+    s.colour_primaries = 9;
+    s.transfer = 16;
+    s.matrix = 9;
+    s.mastering = packed;
+    s.max_cll = 420;
+    s.max_fall = 210;
+    s.tonemap_max_nits = 420;
+    s.tonemap_avg_nits = 210;
+    s.tonemap_min_millinits = 323;
+    auto sd = StreamConfig::decode(s.encode());
+    CHECK(sd.hdr() && sd.transfer == 16 && sd.colour_primaries == 9 && sd.matrix == 9 && sd.mastering == packed);
+    CHECK(sd.max_cll == 420 && sd.max_fall == 210 && sd.tonemap_max_nits == 420 && sd.tonemap_min_millinits == 323);
+
+    HdrMetadataMsg m;
+    m.config_id = 3;
+    m.from_frame = 12345;
+    m.mastering = packed;
+    m.max_cll = 400;
+    m.max_fall = 100;
+    auto md2 = HdrMetadataMsg::decode(m.encode());
+    CHECK(md2.config_id == 3 && md2.from_frame == 12345 && md2.mastering == packed && md2.max_cll == 400 &&
+          md2.max_fall == 100);
+}

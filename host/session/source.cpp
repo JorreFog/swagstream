@@ -63,8 +63,9 @@ public:
     void request_keyframe() override { force_idr_ = true; }
     void set_bitrate(uint32_t kbps) override { kbps_ = kbps; }
     void set_marker(bool) override {}
+    bool hdr_supported() const override { return true; }  // payload is opaque; signalling only
     std::string describe() const override {
-        return "synthetic " + std::to_string(c_.fps) + " fps, " + std::to_string(c_.slices) + " slices";
+        return std::string(c_.hdr ? "HDR10 " : "") + "synthetic " + std::to_string(c_.fps) + " fps, " + std::to_string(c_.slices) + " slices";
     }
 
 private:
@@ -131,6 +132,25 @@ private:
 };
 
 #ifdef SWAG_HAVE_ENCODE
+// VideoConfig HDR fields are added by host-capture-encode (names proposed in BOARD 2026-12-11). Set them only when
+// they exist so both trees build in either order.
+template <class VC>
+bool apply_hdr(VC& vc, const SourceConfig& c) {
+    if constexpr (requires { vc.hdr; vc.hdr_target_max_nits; }) {
+        vc.hdr = c.hdr;
+        vc.hdr_target_max_nits = c.target_max_nits;
+        if constexpr (requires { vc.hdr_target_avg_nits; }) vc.hdr_target_avg_nits = c.target_avg_nits;
+        if constexpr (requires { vc.hdr_target_min_nits; }) vc.hdr_target_min_nits = c.target_min_nits;
+        if constexpr (requires { vc.hdr_target_primaries; })
+            for (size_t i = 0; i < 8; ++i) vc.hdr_target_primaries[i] = c.target_primaries[i];
+        return true;
+    } else {
+        (void)vc;
+        (void)c;
+        return false;
+    }
+}
+
 class PipelineSource final : public FrameSource {
 public:
     bool init(const SourceConfig& c, std::string* err) {
@@ -146,6 +166,7 @@ public:
         vc.preset = c.preset;
         vc.slices = c.slices;
         vc.subframe_readback = c.subframe;
+        hdr_ok_ = apply_hdr(vc, c);
         p_ = VideoPipeline::create(vc, err);
         return p_ != nullptr;
     }
@@ -186,8 +207,10 @@ public:
     double encode_p50_ms() const override { return p_->stats().encode_p50; }
     double encode_p99_ms() const override { return p_->stats().encode_p99; }
     double capture_p50_ms() const override { return p_->stats().detect_to_acquire_p50 + p_->stats().csc_p50; }
+    bool hdr_supported() const override { return hdr_ok_; }
 
 private:
+    bool hdr_ok_ = false;
     std::unique_ptr<VideoPipeline> p_;
     SliceFn fn_;
     bool stopped_ = false;
@@ -195,6 +218,16 @@ private:
 #endif
 
 }  // namespace
+
+bool source_hdr_capable(int kind) {
+    if (kind == 2) return true;
+#ifdef SWAG_HAVE_ENCODE
+    VideoConfig vc;
+    return apply_hdr(vc, SourceConfig{});
+#else
+    return false;
+#endif
+}
 
 std::unique_ptr<FrameSource> make_source(const SourceConfig& c, std::string* err) {
     if (c.kind == 2) return std::make_unique<SyntheticSource>(c);

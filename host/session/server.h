@@ -21,6 +21,7 @@
 namespace swag::host {
 
 enum class SourceKind { Kms, TestPattern, Synthetic };
+enum class HdrMode { Auto, On, Off };
 
 struct ServerOptions {
     uint16_t port = kDefaultMediaPort;
@@ -34,6 +35,7 @@ struct ServerOptions {
     uint32_t width = 0, height = 0;  // 0 = from client caps (display size)
     uint32_t fps = 120;
     bool ten_bit = true;
+    HdrMode hdr = HdrMode::Auto;  // Auto/On: HDR10 when the client can and wants it; Off: always SDR
     int slices = 4;
     bool subframe = false;
     int preset = 1;

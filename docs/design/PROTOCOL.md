@@ -273,13 +273,14 @@ Unreliable messages are latest-wins state or periodic reports. DSCP: CS6 (48) fo
 | id | Name | Dir | R | Body |
 |---|---|---|---|---|
 | 0x01 | `CTRL_ACK` | both | – | u8 n ‖ n × u32 `msg_id` |
-| 0x02 | `CLIENT_CAPS` | c→h | R | §7.3 |
+| 0x02 | `CLIENT_CAPS` | c→h | R | §7.3; may be re-sent mid-session (setting/display change, §7.3.1) |
 | 0x03 | `STREAM_CONFIG` | h→c | R | §7.3 |
 | 0x04 | `START` | c→h | R | u8 `config_id` (the config the client is ready for) |
 | 0x05 | `BYE` | both | R | u8 reason (0 user, 1 timeout, 2 replaced, 3 error, 4 host shutdown) |
 | 0x06 | `REQUEST_CONFIG` | c→h | R | same layout as `STREAM_CONFIG`, 0 = "no preference" per field (bitrate cap, mode, codec, resolution, fps, HDR) |
 | 0x07 | `REQUEST_IDR` | c→h | R | u32 `last_valid_frame` (fallback only; normal loss handling is ACK-based) |
 | 0x08 | `KEEPALIVE` | both | – | empty |
+| 0x09 | `HDR_METADATA` | h→c | R | u8 `config_id` ‖ u8 + u16 reserved ‖ u32 `from_frame` (first frame whose SEI carries it) ‖ 24 B mastering display (§7.3 layout) ‖ u16 `max_cll` ‖ u16 `max_fall`. Static metadata changed inside the current config: the decoder keeps running, the client updates `KEY_HDR_STATIC_INFO` / `setHdrMetadata` |
 | 0x10 | `FRAME_ACK` | c→h | – | u32 `newest_valid` ‖ u32 `valid_bitmap` (bit i = frame `newest_valid−1−i` valid) ‖ ts32 `complete_ts` (client clock when `newest_valid` became valid) |
 | 0x11 | `TRAIN_REPORT` | c→h | – | per frame: u32 `frame_id` ‖ u16 `pkts_rx` ‖ u16 `pkts_sent` (from k+m sums of blocks seen) ‖ u32 `bytes_rx` ‖ ts32 `first_send` ‖ ts32 `last_send` (host clock, echoed from outer headers of the first/last arriving packet) ‖ ts32 `first_rx` ‖ ts32 `last_rx` (client clock) ‖ u16 `fec_used` (shards rebuilt) ‖ u16 reserved |
 | 0x12 | `LOSS_REPORT` | c→h | – | u32 `highest_seq` ‖ u32 `rx_total` ‖ u32 `lost_total` (seq gaps not filled within 50 ms) ‖ u32 `reordered_total` ‖ u16 `max_burst` (last interval) ‖ u16 `interval_ms` ‖ u32 `frames_lost_total` ‖ u32 `frames_fec_recovered_total` |
@@ -308,16 +309,21 @@ control packet until a newer one exists.
 | 4 | u32 | `refresh_mhz` (millihertz, 120000 for 120 Hz; panel measured value if known, e.g. 120000) |
 | 8 | u32 | `codec_mask` (bit0 HEVC Main, bit1 HEVC Main10, bit2 AV1 Main, bit3 AV1 Main10, bit4 H.264 High, bit5 PyroWave 4:2:0, bit6 PyroWave 4:4:4) |
 | 12 | u8 | `max_decoders` (parallel decoder instances usable for stripes) |
-| 13 | u8 | `hdr` (bit0 HDR10 PQ, bit1 HLG) |
+| 13 | u8 | `hdr` display HDR types (bit0 HDR10 PQ, bit1 HLG, bit2 HDR10+, bit3 Dolby Vision; from `Display.getHdrCapabilities().getSupportedHdrTypes()`) |
 | 14 | u16 | `max_datagram` |
 | 16 | u32 | `max_bitrate_kbps` (user cap; 0 = host decides) |
-| 20 | u16 | `panel_max_nits` |
-| 22 | u16 | `panel_min_millinits` |
+| 20 | u16 | `panel_max_nits` (desired max luminance, `getDesiredMaxLuminance()`) |
+| 22 | u16 | `panel_min_millinits` (`getDesiredMinLuminance()` × 1000, e.g. 323 for 0.323 nits) |
 | 24 | u8 | `audio_channels` (2) |
 | 25 | u8 | `audio_frame_ms_x10` (50 = 5 ms) |
 | 26 | u16 | reserved |
 | 28 | u32 | `features` (bit0 NACK, bit1 FRAME_ACK reference selection, bit2 column stripes, bit3 slices-in-AU, bit4 phase alignment / VSYNC_REPORT, bit5 audio redundancy, bit6 touch, bit7 motion) |
 | 32 | u16 | `want_w` ‖ +34 u16 `want_h` ‖ +36 u32 `want_fps_mhz` (0 = match display) |
+| 40 | u8 | `hdr_pref` (user setting: 0 auto, 1 on, 2 off) ‖ +41 u8 reserved |
+| 42 | u16 | `panel_max_avg_nits` (`getDesiredMaxAverageLuminance()`) |
+| 44 | 8 × u16 | `panel_primaries`: display gamut R, G, B, white as (x, y) in 0.00002 units (0 = unknown → host assumes P3-D65) |
+
+Offsets 40+ were added for HDR (2026-12-11); a client that stops at 40 B decodes as "pref auto, no gamut".
 
 **STREAM_CONFIG** body:
 
@@ -335,13 +341,41 @@ control packet until a newer one exists.
 | 18 | u16 | reserved |
 | 20 | 8 × u16 | `stripe_x[8]` (left edge of each column stripe; widths follow from the next edge / `width`) |
 | 36 | u8 | `colour_primaries` ‖ +37 u8 `transfer` ‖ +38 u8 `matrix` ‖ +39 u8 `full_range` (ITU-T H.273 codes) |
-| 40 | 24 B | HDR10 mastering display metadata (as in SMPTE ST 2086 / SEI order: 3×(x,y) u16, white (x,y) u16, u32 max_lum (0.0001 cd/m²), u32 min_lum) |
+| 40 | 24 B | HDR10 mastering display metadata, SMPTE ST 2086 in HEVC SEI field order but little-endian: (x,y) u16 for **G, B, R**, white (x,y) u16 (0.00002 units), u32 `max_lum`, u32 `min_lum` (0.0001 cd/m²). All zero in SDR |
 | 64 | u16 | `max_cll` ‖ +66 u16 `max_fall` |
 | 68 | u8 | `audio_codec` (1 Opus) ‖ +69 u8 `audio_channels` ‖ +70 u16 `audio_frame_samples` (240 = 5 ms @ 48 kHz) |
 | 72 | u32 | `features` (accepted subset of the client's) |
+| 76 | u8 | `dynamic_range` (0 SDR, 1 HDR10 PQ, 2 HLG) ‖ +77 u8 reserved |
+| 78 | u16 | `tonemap_max_nits` ‖ +80 u16 `tonemap_avg_nits` ‖ +82 u16 `tonemap_min_millinits`: the display volume the host tone-maps to (0 in SDR) |
 
-A new `STREAM_CONFIG` (higher `config_id`) may arrive at any time (mode change); the next frame with that
-`config_id` is an IDR. Bitrate changes inside a config do **not** need a new config.
+A new `STREAM_CONFIG` (higher `config_id`, wrapping 255 → 1) may arrive at any time (mode change); the next frame
+with that `config_id` is an IDR. Bitrate changes inside a config do **not** need a new config.
+
+Colour fields use ITU-T H.273 codes and match the bitstream VUI: SDR = primaries 1 / transfer 1 / matrix 1
+(BT.709, limited range); HDR10 = primaries 9 (BT.2020) / transfer 16 (SMPTE ST 2084 PQ) / matrix 9 (BT.2020 NCL),
+limited range, 10-bit only. The client configures the decoder and output surface from the config
+(`KEY_COLOR_STANDARD`, `KEY_COLOR_TRANSFER`, `KEY_COLOR_RANGE`, `KEY_HDR_STATIC_INFO` built from `mastering` +
+`max_cll`/`max_fall`; surface dataspace BT2020_PQ + `setHdrMetadata`), see docs/design/HDR.md.
+
+#### 7.3.1 HDR negotiation and mid-session switching
+
+- The host picks HDR10 when all hold: `hdr` has bit0, `hdr_pref` ≠ off, HEVC Main10 (or AV1 Main10) is decodable,
+  the host setting allows it (`swagstreamd --hdr auto|on|off`, default auto) and the host video source can produce
+  HDR10. Otherwise SDR in 10-bit (Main10, BT.709) when possible, else 8-bit. Auto and on behave the same in v0.
+- Tone-mapping happens on the **host** to the client's panel: `tonemap_*` = the client's `panel_max_nits` (1000 if
+  unknown), `panel_max_avg_nits` (= peak if unknown), `panel_min_millinits`. The mastering metadata then describes
+  that volume: primaries = `panel_primaries` (P3-D65 if unknown), `max_lum` = peak, `min_lum` = panel min,
+  `max_cll` = peak, `max_fall` = average. So the client display never has to tone-map again.
+- **Switching** (HDR on/off from the client's setting, display change): the client re-sends `CLIENT_CAPS` with the
+  new values (reliable). If anything the stream depends on changes, the host sends a new `STREAM_CONFIG`
+  (`config_id` + 1), restarts its encoder with the new colour setup and the first frame of the new config is an IDR.
+  Frame ids keep increasing across the switch; frames of the old config that are still in flight complete or
+  expire as usual. The client reconfigures its decoder/surface when the first frame with the new `config_id`
+  arrives (not when `STREAM_CONFIG` arrives), and acks the new config with `START`. No reconnect, no new session.
+- Equivalent shortcut: `REQUEST_CONFIG` with `transfer` = 16 (want HDR10 PQ) or 1 (want SDR) sets `hdr_pref` to
+  on / off on the host side and triggers the same re-negotiation (`ClientSession::request_config`).
+- Metadata-only changes inside a config (e.g. MaxCLL from content analysis) use `HDR_METADATA`.
+
 
 ### 7.4 Congestion control (SFT-CC, Pudica-style; 03 §5.3)
 

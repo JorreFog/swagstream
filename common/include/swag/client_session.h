@@ -58,6 +58,7 @@ public:
         std::function<void(const FrameTiming&)> on_frame_timing;
         std::function<void(const HostStats&)> on_host_stats;
         std::function<void(const Rumble&)> on_rumble;
+        std::function<void(const HdrMetadataMsg&)> on_hdr_metadata;  // static HDR metadata changed in-config
         std::function<void(State, const std::string&)> on_state;
         std::function<ClientStats()> client_stats;  // polled at 1 Hz (optional)
     };
@@ -85,6 +86,10 @@ public:
     void request_idr();
     // REQUEST_CONFIG (PROTOCOL §7.2): fields left 0 = no preference. HDR toggle: transfer 16 = HDR10 PQ, 1 = SDR.
     void request_config(const StreamConfig& want);
+    // Re-send capabilities mid-session (e.g. HDR setting or display changed). If the host's choice of colour
+    // space changes it answers with a new STREAM_CONFIG (on_config) followed by an IDR; no reconnect.
+    void update_caps(const ClientCaps& c);
+    void set_hdr_pref(HdrPref p);
     void send_vsync_report(const VsyncReport& r);
 
     // Stats access (thread-safe snapshots).

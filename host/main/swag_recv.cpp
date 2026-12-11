@@ -5,6 +5,11 @@
 //   swag-recv pair HOST [--pin NNNNNN]
 //   swag-recv stream HOST [--seconds N] [--out file.hevc] [--csv frames.csv] [--bitrate KBPS]
 //                         [--pad-test] [--no-nack] [--size WxH] [--fps N]
+//                         [--hdr] [--nits PEAK,AVG,MIN] [--hdr-pref auto|on|off] [--toggle-hdr-at S1,S2,...]
+//                         [--toggle-via-request]  (toggle with REQUEST_CONFIG instead of re-sent CLIENT_CAPS)
+//   --hdr advertises an HDR10/HLG display (default the Odin 2 panel: 420/210/0.323 nits, P3).
+//   --out FILE dumps the elementary stream of config 1 to FILE; later configs (mid-session switches) go to
+//   FILE.cfgN.<ext>; every config is logged to FILE.configs.txt (colour fields, mastering, CLL) for test scripts.
 #include <sys/stat.h>
 
 #include <atomic>
@@ -141,7 +146,10 @@ int main(int argc, char** argv) {
     double seconds = 0;
     std::string out_path, csv_path;
     uint32_t bitrate = 0, fps = 0, w = 0, h = 0;
-    bool pad_test = false, nack = true;
+    bool pad_test = false, nack = true, hdr_caps = false, toggle_via_request = false;
+    double nits_peak = 420, nits_avg = 210, nits_min = 0.323;
+    HdrPref hdr_pref = HdrPref::Auto;
+    std::vector<double> toggles;
     for (int i = 3; i < argc; ++i) {
         std::string a = argv[i];
         auto next = [&]() { return std::string(i + 1 < argc ? argv[++i] : ""); };
@@ -153,6 +161,17 @@ int main(int argc, char** argv) {
         else if (a == "--size") sscanf(next().c_str(), "%ux%u", &w, &h);
         else if (a == "--pad-test") pad_test = true;
         else if (a == "--no-nack") nack = false;
+        else if (a == "--hdr") hdr_caps = true;
+        else if (a == "--toggle-via-request") toggle_via_request = true;
+        else if (a == "--nits") sscanf(next().c_str(), "%lf,%lf,%lf", &nits_peak, &nits_avg, &nits_min);
+        else if (a == "--hdr-pref") {
+            std::string v = next();
+            hdr_pref = v == "on" ? HdrPref::On : v == "off" ? HdrPref::Off : HdrPref::Auto;
+        } else if (a == "--toggle-hdr-at") {
+            std::stringstream ss(next());
+            std::string t;
+            while (std::getline(ss, t, ',')) toggles.push_back(std::stod(t));
+        }
     }
     auto hosts = load_hosts();
     if (!hosts.count(host)) {
@@ -161,6 +180,16 @@ int main(int argc, char** argv) {
     }
 
     FILE* out = out_path.empty() ? nullptr : std::fopen(out_path.c_str(), "wb");
+    FILE* cfg_log = out_path.empty() ? nullptr : std::fopen((out_path + ".configs.txt").c_str(), "w");
+    uint8_t out_cfg = 1;
+    auto out_name = [&](uint8_t id) {
+        if (id <= 1) return out_path;
+        auto dot = out_path.rfind('.');
+        std::string suf = ".cfg" + std::to_string(id);
+        return dot == std::string::npos || out_path.find('/', dot) != std::string::npos
+                   ? out_path + suf
+                   : out_path.substr(0, dot) + suf + out_path.substr(dot);
+    };
     FILE* csv = csv_path.empty() ? nullptr : std::fopen(csv_path.c_str(), "w");
     if (csv)
         std::fprintf(csv, "frame_id,bytes,keyframe,ref_delta,capture_host_us,first_rx_us,last_rx_us,complete_us,"
@@ -186,14 +215,41 @@ int main(int argc, char** argv) {
     so.caps.max_bitrate_kbps = bitrate;
     so.caps.codec_mask = codecbit::kHevcMain | codecbit::kHevcMain10 | codecbit::kAv1Main10;
     so.caps.features = feat::kNack | feat::kFrameAckRef | feat::kSlicesInAu | feat::kAudioRedundancy;
+    if (hdr_caps) {
+        so.caps.hdr = hdrbit::kHdr10 | hdrbit::kHlg;
+        so.caps.panel_max_nits = uint16_t(nits_peak);
+        so.caps.panel_max_avg_nits = uint16_t(nits_avg);
+        so.caps.panel_min_millinits = uint16_t(nits_min * 1000 + 0.5);
+        so.caps.panel_primaries = kPrimariesP3D65;
+    }
+    so.caps.hdr_pref = hdr_pref;
     so.nack = nack;
     std::atomic<uint64_t> audio_pkts{0};
     ClientSession::Callbacks cb;
     ClientSession* sp = nullptr;
     cb.on_config = [&](const StreamConfig& c) {
-        std::fprintf(stderr, "config %u: codec %u %ux%u @ %.2f fps, %u-bit, %u kbit/s, stripes %u (mode %u)\n",
-                     c.config_id, unsigned(c.codec), c.width, c.height, c.fps_mhz / 1000.0, c.bit_depth,
-                     c.bitrate_kbps, c.stripe_count, unsigned(c.stripe_mode));
+        auto md = MasteringDisplay::unpack(c.mastering);
+        char line[512];
+        std::snprintf(line, sizeof line,
+                      "config %u: codec %u %ux%u @ %.2f fps, %u-bit, %u kbit/s, stripes %u (mode %u) | range %s "
+                      "primaries %u transfer %u matrix %u full %u | tonemap %u/%u/%.3f nits | mastering R %u,%u G %u,%u "
+                      "B %u,%u W %u,%u lum %.4f-%.4f nits | MaxCLL %u MaxFALL %u\n",
+                      c.config_id, unsigned(c.codec), c.width, c.height, c.fps_mhz / 1000.0, c.bit_depth,
+                      c.bitrate_kbps, c.stripe_count, unsigned(c.stripe_mode),
+                      c.dynamic_range == DynamicRange::Hdr10Pq ? "HDR10" : c.dynamic_range == DynamicRange::Hlg ? "HLG" : "SDR",
+                      c.colour_primaries, c.transfer, c.matrix, c.full_range, c.tonemap_max_nits, c.tonemap_avg_nits,
+                      c.tonemap_min_millinits / 1000.0, md.prim[0], md.prim[1], md.prim[2], md.prim[3], md.prim[4],
+                      md.prim[5], md.prim[6], md.prim[7], md.max_lum / 10000.0, md.min_lum / 10000.0, c.max_cll,
+                      c.max_fall);
+        std::fputs(line, stderr);
+        if (cfg_log) {
+            std::fputs(line, cfg_log);
+            std::fflush(cfg_log);
+        }
+    };
+    cb.on_hdr_metadata = [&](const HdrMetadataMsg& m) {
+        std::fprintf(stderr, "hdr metadata: config %u from frame %u MaxCLL %u MaxFALL %u\n", m.config_id, m.from_frame,
+                     m.max_cll, m.max_fall);
     };
     cb.on_frame = [&](const CompletedFrame& f) {
         double off = sp ? sp->clock_offset_us() : 0;  // host - client
@@ -202,11 +258,15 @@ int main(int argc, char** argv) {
         if (f.codec == Codec::None) {  // synthetic: walk the slices
             synth = true;
             size_t o = 0;
+            uint32_t first_fid = 0;
             while (o + 16 <= f.size) {
                 uint32_t len = ld32(f.data + o + 8);
                 uint32_t fid = 0;
+                // The payload carries the source's own frame id (restarts with a new source on a config
+                // change): require CRC + one id for all slices of the frame.
+                if (o == 0 && len >= 16 && o + len <= f.size) first_fid = ld32(f.data + 4);
                 if (len < 16 || o + len > f.size || !host::verify_synthetic(f.data + o, len, &fid) ||
-                    fid != f.frame_id) {
+                    (o > 0 && fid != first_fid)) {
                     ok = false;
                     break;
                 }
@@ -215,7 +275,13 @@ int main(int argc, char** argv) {
             ok = ok && o == f.size;
         }
         std::lock_guard<std::mutex> lk(mu);
-        if (out) std::fwrite(f.data, 1, f.size, out);
+        if (out && f.config_id != out_cfg && (f.vflags & vflags::kKeyframe)) {
+            std::fclose(out);
+            out_cfg = f.config_id;
+            out = std::fopen(out_name(out_cfg).c_str(), "wb");
+            std::fprintf(stderr, "dump: config %u -> %s\n", out_cfg, out_name(out_cfg).c_str());
+        }
+        if (out && f.config_id == out_cfg) std::fwrite(f.data, 1, f.size, out);
         for (Window* wnd : {&win, &total}) {
             wnd->frames++;
             wnd->bytes += f.size;
@@ -279,6 +345,28 @@ int main(int argc, char** argv) {
             next_pad = now + std::chrono::milliseconds(250);
         }
         double el = std::chrono::duration<double>(now - t0).count();
+        if (!toggles.empty() && el >= toggles.front() && sess.state() == ClientSession::State::Streaming) {
+            toggles.erase(toggles.begin());
+            hdr_pref = hdr_pref == HdrPref::Off ? HdrPref::On : HdrPref::Off;
+            std::fprintf(stderr, "%.1fs: HDR setting -> %s\n", el, hdr_pref == HdrPref::Off ? "off" : "on");
+            if (toggle_via_request) {  // android-app's path: REQUEST_CONFIG transfer 16 / 1
+                StreamConfig want{};
+                want.config_id = 0;
+                want.codec = Codec(0);
+                want.bit_depth = 0;
+                want.width = want.height = 0;
+                want.fps_mhz = 0;
+                want.bitrate_kbps = 0;
+                want.stripe_count = 0;
+                want.colour_primaries = want.matrix = 0;
+                want.audio_codec = want.audio_channels = 0;
+                want.audio_frame_samples = 0;
+                want.transfer = hdr_pref == HdrPref::Off ? 1 : 16;
+                sess.request_config(want);
+            } else {
+                sess.set_hdr_pref(hdr_pref);
+            }
+        }
         if (std::chrono::duration<double>(now - last).count() >= 1.0) {
             double dt = std::chrono::duration<double>(now - last).count();
             last = now;
@@ -310,6 +398,7 @@ int main(int argc, char** argv) {
                 v.late_packets, sess.auth_failures(), total.lat.pct(0.5) / 1000, total.lat.pct(0.95) / 1000,
                 total.lat.pct(0.99) / 1000, synth_ok_total, synth_bad_total, uint64_t(audio_pkts));
     if (out) std::fclose(out);
+    if (cfg_log) std::fclose(cfg_log);
     if (csv) std::fclose(csv);
     return synth_bad_total ? 3 : 0;
 }

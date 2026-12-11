@@ -217,8 +217,32 @@ void ClientSession::queue_ctrl(MsgType t, std::vector<uint8_t> body, bool reliab
     ctrl_.queue(t, std::move(body), reliable);
 }
 
+void ClientSession::update_caps(const ClientCaps& c) {
+    ClientCaps nc = c;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        nc.max_datagram = o_.caps.max_datagram;  // fixed for the session
+        o_.caps = nc;
+    }
+    queue_ctrl(MsgType::ClientCaps, nc.encode(), true);
+}
+
+void ClientSession::set_hdr_pref(HdrPref p) {
+    ClientCaps c;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        c = o_.caps;
+    }
+    c.hdr_pref = p;
+    update_caps(c);
+}
+
 void ClientSession::flush_control(uint64_t now) {
-    size_t maxp = o_.caps.max_datagram - kAeadOverhead;
+    size_t maxp;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        maxp = o_.caps.max_datagram - kAeadOverhead;
+    }
     std::vector<std::vector<uint8_t>> pkts;
     {
         std::lock_guard<std::mutex> lk(ctrl_mu_);
@@ -247,6 +271,9 @@ void ClientSession::handle_control(std::vector<ControlMsg>&& raw, uint64_t now) 
                 if (state_ != State::Streaming) set_state(State::Configured, "config " + std::to_string(c.config_id));
                 break;
             }
+            case MsgType::HdrMetadata:
+                if (cb_.on_hdr_metadata) cb_.on_hdr_metadata(HdrMetadataMsg::decode(m.body));
+                break;
             case MsgType::ClockPing: {
                 auto p = ClockPing::decode(m.body);
                 ClockPong r;

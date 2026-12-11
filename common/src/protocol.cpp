@@ -267,6 +267,10 @@ std::vector<uint8_t> ClientCaps::encode() const {
     w.u16(want_w);
     w.u16(want_h);
     w.u32(want_fps_mhz);
+    w.u8(uint8_t(hdr_pref));
+    w.u8(0);
+    w.u16(panel_max_avg_nits);
+    for (auto x : panel_primaries) w.u16(x);
     return v;
 }
 ClientCaps ClientCaps::decode(const std::vector<uint8_t>& b) {
@@ -289,6 +293,10 @@ ClientCaps ClientCaps::decode(const std::vector<uint8_t>& b) {
     c.want_w = r.u16();
     c.want_h = r.u16();
     c.want_fps_mhz = r.u32();
+    c.hdr_pref = HdrPref(r.u8());
+    r.u8();
+    c.panel_max_avg_nits = r.u16();
+    for (auto& x : c.panel_primaries) x = r.u16();
     return c;
 }
 
@@ -318,6 +326,11 @@ std::vector<uint8_t> StreamConfig::encode() const {
     w.u8(audio_channels);
     w.u16(audio_frame_samples);
     w.u32(features);
+    w.u8(uint8_t(dynamic_range));
+    w.u8(0);
+    w.u16(tonemap_max_nits);
+    w.u16(tonemap_avg_nits);
+    w.u16(tonemap_min_millinits);
     return v;
 }
 StreamConfig StreamConfig::decode(const std::vector<uint8_t>& b) {
@@ -346,7 +359,65 @@ StreamConfig StreamConfig::decode(const std::vector<uint8_t>& b) {
     c.audio_channels = r.u8();
     c.audio_frame_samples = r.u16();
     c.features = r.u32();
+    c.dynamic_range = DynamicRange(r.u8());
+    r.u8();
+    c.tonemap_max_nits = r.u16();
+    c.tonemap_avg_nits = r.u16();
+    c.tonemap_min_millinits = r.u16();
     return c;
+}
+
+std::array<uint8_t, 24> MasteringDisplay::pack() const {
+    std::array<uint8_t, 24> b{};
+    // SEI order G, B, R
+    const int order[3] = {1, 2, 0};
+    for (int i = 0; i < 3; ++i) {
+        st16(&b[size_t(i) * 4], prim[size_t(order[i]) * 2]);
+        st16(&b[size_t(i) * 4 + 2], prim[size_t(order[i]) * 2 + 1]);
+    }
+    st16(&b[12], prim[6]);
+    st16(&b[14], prim[7]);
+    st32(&b[16], max_lum);
+    st32(&b[20], min_lum);
+    return b;
+}
+MasteringDisplay MasteringDisplay::unpack(const std::array<uint8_t, 24>& b) {
+    MasteringDisplay m;
+    const int order[3] = {1, 2, 0};
+    for (int i = 0; i < 3; ++i) {
+        m.prim[size_t(order[i]) * 2] = ld16(&b[size_t(i) * 4]);
+        m.prim[size_t(order[i]) * 2 + 1] = ld16(&b[size_t(i) * 4 + 2]);
+    }
+    m.prim[6] = ld16(&b[12]);
+    m.prim[7] = ld16(&b[14]);
+    m.max_lum = ld32(&b[16]);
+    m.min_lum = ld32(&b[20]);
+    return m;
+}
+
+std::vector<uint8_t> HdrMetadataMsg::encode() const {
+    std::vector<uint8_t> v;
+    Writer w(v);
+    w.u8(config_id);
+    w.u8(0);
+    w.u16(0);
+    w.u32(from_frame);
+    w.bytes(mastering.data(), mastering.size());
+    w.u16(max_cll);
+    w.u16(max_fall);
+    return v;
+}
+HdrMetadataMsg HdrMetadataMsg::decode(const std::vector<uint8_t>& b) {
+    Reader r(b.data(), b.size());
+    HdrMetadataMsg m;
+    m.config_id = r.u8();
+    r.u8();
+    r.u16();
+    m.from_frame = r.u32();
+    r.bytes(m.mastering.data(), m.mastering.size());
+    m.max_cll = r.u16();
+    m.max_fall = r.u16();
+    return m;
 }
 
 std::vector<uint8_t> FrameAck::encode() const {

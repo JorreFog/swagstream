@@ -12,7 +12,7 @@ static size_t cdiv(size_t a, size_t b) { return (a + b - 1) / b; }
 
 long PacketizedStripe::find(uint8_t block_id, uint8_t shard_index) const {
     if (size_t(block_id) >= block_first.size()) return -1;
-    size_t end = block_id + 1 < block_first.size() ? block_first[block_id + 1] : count;
+    size_t end = size_t(block_id) + 1 < block_first.size() ? block_first[block_id + 1] : count;
     size_t i = block_first[block_id] + shard_index;
     return i < end ? long(i) : -1;
 }

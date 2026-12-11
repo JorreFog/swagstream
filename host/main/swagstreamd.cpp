@@ -18,6 +18,7 @@ static void usage() {
                  "  --size WxH          encode size (default: client display)\n"
                  "  --fps N             (default 120)\n"
                  "  --8bit              HEVC Main instead of Main10\n"
+                 "  --hdr auto|on|off   HDR10 when the client display supports it (default auto)\n"
                  "  --slices N          slices per frame (default 4)\n"
                  "  --subframe          sub-frame readback (send slices as NVENC finishes them)\n"
                  "  --preset N          NVENC P1..P7 (default 1)\n"
@@ -56,6 +57,10 @@ int main(int argc, char** argv) {
             if (sscanf(s.c_str(), "%ux%u", &o.width, &o.height) != 2) { usage(); return 2; }
         } else if (a == "--fps") o.fps = uint32_t(std::stoi(next()));
         else if (a == "--8bit") o.ten_bit = false;
+        else if (a == "--hdr") {
+            std::string s = next();
+            o.hdr = s == "on" ? swag::host::HdrMode::On : s == "off" ? swag::host::HdrMode::Off : swag::host::HdrMode::Auto;
+        }
         else if (a == "--slices") o.slices = std::stoi(next());
         else if (a == "--subframe") o.subframe = true;
         else if (a == "--preset") o.preset = std::stoi(next());

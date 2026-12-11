@@ -180,6 +180,7 @@ enum class MsgType : uint8_t {
     RequestConfig = 0x06,
     RequestIdr = 0x07,
     Keepalive = 0x08,
+    HdrMetadata = 0x09,
     FrameAck = 0x10,
     TrainReport = 0x11,
     LossReport = 0x12,
@@ -233,6 +234,34 @@ constexpr uint32_t kPyroWave420 = 1u << 5;
 constexpr uint32_t kPyroWave444 = 1u << 6;
 }  // namespace codecbit
 
+// ClientCaps::hdr bits (display HDR types, from Display.getHdrCapabilities().getSupportedHdrTypes()).
+namespace hdrbit {
+constexpr uint8_t kHdr10 = 1u << 0;
+constexpr uint8_t kHlg = 1u << 1;
+constexpr uint8_t kHdr10Plus = 1u << 2;
+constexpr uint8_t kDolbyVision = 1u << 3;
+}  // namespace hdrbit
+
+enum class HdrPref : uint8_t { Auto = 0, On = 1, Off = 2 };
+enum class DynamicRange : uint8_t { Sdr = 0, Hdr10Pq = 1, Hlg = 2 };
+
+// CIE 1931 chromaticities in 0.00002 units (as in the HEVC mastering display SEI): R, G, B, white as (x, y).
+using Chromaticities = std::array<uint16_t, 8>;
+constexpr Chromaticities kPrimariesBt709 = {32000, 16500, 15000, 30000, 7500, 3000, 15635, 16450};
+constexpr Chromaticities kPrimariesP3D65 = {34000, 16000, 13250, 34500, 7500, 3000, 15635, 16450};
+constexpr Chromaticities kPrimariesBt2020 = {35400, 14600, 8500, 39850, 6550, 2300, 15635, 16450};
+
+// SMPTE ST 2086 mastering display colour volume, 24 B wire/SEI order: G, B, R (x, y) u16, white (x, y) u16,
+// u32 max_lum, u32 min_lum (0.0001 cd/m2). Note: SEI order is G, B, R; Chromaticities above is R, G, B.
+struct MasteringDisplay {
+    Chromaticities prim = kPrimariesP3D65;  // R, G, B, W
+    uint32_t max_lum = 0;                   // 0.0001 cd/m2
+    uint32_t min_lum = 0;
+    std::array<uint8_t, 24> pack() const;
+    static MasteringDisplay unpack(const std::array<uint8_t, 24>& b);
+    bool empty() const { return max_lum == 0; }
+};
+
 struct ClientCaps {
     uint16_t display_w = 1920, display_h = 1080;
     uint32_t refresh_mhz = 120000;
@@ -248,6 +277,10 @@ struct ClientCaps {
     uint32_t features = 0;
     uint16_t want_w = 0, want_h = 0;
     uint32_t want_fps_mhz = 0;
+    // HDR (appended in v0.2; zero = unknown). hdr = hdrbit mask; panel_max_nits = peak; panel_min_millinits = min.
+    HdrPref hdr_pref = HdrPref::Auto;            // user setting on the client
+    uint16_t panel_max_avg_nits = 0;             // max frame-average luminance
+    Chromaticities panel_primaries{};            // display gamut (R, G, B, W), 0 = unknown
     std::vector<uint8_t> encode() const;
     static ClientCaps decode(const std::vector<uint8_t>& b);
 };
@@ -271,6 +304,12 @@ struct StreamConfig {
     uint8_t audio_codec = 1, audio_channels = 2;
     uint16_t audio_frame_samples = 240;
     uint32_t features = 0;
+    // HDR (appended in v0.2)
+    DynamicRange dynamic_range = DynamicRange::Sdr;
+    uint16_t tonemap_max_nits = 0;     // host tone-maps content to this peak (client panel peak); 0 = none
+    uint16_t tonemap_avg_nits = 0;
+    uint16_t tonemap_min_millinits = 0;
+    bool hdr() const { return dynamic_range != DynamicRange::Sdr; }
     std::vector<uint8_t> encode() const;
     static StreamConfig decode(const std::vector<uint8_t>& b);
 };
@@ -356,6 +395,16 @@ struct VsyncReport {
     int32_t present_margin_us = 0;
     std::vector<uint8_t> encode() const;
     static VsyncReport decode(const std::vector<uint8_t>& b);
+};
+
+// HDR_METADATA (h->c, reliable): static HDR metadata changed inside the current config (no new decoder config).
+struct HdrMetadataMsg {
+    uint8_t config_id = 0;
+    uint32_t from_frame = 0;               // first frame (IDR or not) carrying the new SEI
+    std::array<uint8_t, 24> mastering{};   // MasteringDisplay::pack()
+    uint16_t max_cll = 0, max_fall = 0;
+    std::vector<uint8_t> encode() const;
+    static HdrMetadataMsg decode(const std::vector<uint8_t>& b);
 };
 
 struct Rumble {

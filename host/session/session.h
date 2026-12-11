@@ -43,6 +43,10 @@ public:
 private:
     void on_control(std::vector<ControlMsg>&& msgs, uint64_t now);
     void on_caps(const ClientCaps& c);
+    StreamConfig choose_config(const ClientCaps& c) const;
+    SourceConfig source_config() const;
+    bool start_video(std::string* err);
+    void restart_video();
     void start_stream();
     void stop_stream();
     void on_slice(const SourceSlice& s);
@@ -93,6 +97,8 @@ private:
     std::map<uint32_t, std::vector<PacketizedStripe>> repair_;
     bool have_ack_ = false;
     uint32_t newest_acked_ = 0;
+    uint32_t fid_base_ = 0;  // wire frame id = source frame id + fid_base_ (grows on source restart)
+    uint32_t last_fid_ = 0;
     double ack_delay_us_ = 6000;
     uint64_t pace_next_ns_ = 0;
     std::vector<uint8_t> seal_buf_;
