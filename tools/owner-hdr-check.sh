@@ -17,6 +17,8 @@ cleanup() {
   echo "cleaned up: swagstreamd + mpv stopped, plug HDR off, Odin screen off, lock released"
 }
 trap cleanup EXIT INT TERM
+echo "building swagstreamd from current main..."
+(cd "$repo" && git pull -q --rebase; cmake --build build --target swagstreamd >/dev/null) || { echo "build failed"; exit 1; }
 echo "waiting for the Odin lock..."
 until mkdir "$lock" 2>/dev/null; do sleep 5; done
 echo OWNER-HDR-CHECK > "$lock/owner"
