@@ -124,6 +124,10 @@ private:
     ClientStats last_client_stats_;
     LossReport last_loss_;
     FILE* csv_ = nullptr;
+    FILE* cc_csv_ = nullptr;
+    double cc_qd_ = 0, cc_trend_ = 0;
+    uint64_t cc_act_[4] = {}, cc_act_prev_[4] = {};
+    int cc_minp_ = 1;
     uint64_t created_ = 0;
 };
 

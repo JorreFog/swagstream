@@ -37,6 +37,12 @@ Session::Session(const ServerOptions& o, LinuxUdp& sock, const SessionKeys& keys
         };
         applier_ = std::make_unique<InputApplier>([this](const InputRecord& r) { injector_->apply(r); });
     }
+    if (!o_.cc_csv_path.empty()) {
+        cc_csv_ = std::fopen(o_.cc_csv_path.c_str(), "w");
+        if (cc_csv_)
+            std::fprintf(cc_csv_, "host_us,frame_id,pkts_rx,pkts_sent,bytes_rx,ts_us,tr_us,owd_raw_us,qd_us,trend_us,"
+                                  "cap_kbps,target_kbps,pacing_kbps,action,fec,min_parity\n");
+    }
     if (!o_.csv_path.empty()) {
         csv_ = std::fopen(o_.csv_path.c_str(), "w");
         if (csv_)
@@ -50,6 +56,7 @@ Session::~Session() {
     stop_stream();
     if (injector_) injector_->reset_all();
     if (csv_) std::fclose(csv_);
+    if (cc_csv_) std::fclose(cc_csv_);
 }
 
 void Session::seal_send(PacketType t, const uint8_t* p, size_t n, int dscp, uint16_t flags) {
@@ -151,8 +158,15 @@ void Session::on_control(std::vector<ControlMsg>&& raw, uint64_t now) {
                 handle_ack(FrameAck::decode(m.body), now);
                 break;
             case MsgType::TrainReport: {
+                auto t = TrainReport::decode(m.body);
                 std::lock_guard<std::mutex> lk(cc_mu_);
-                cc_.on_train(TrainReport::decode(m.body));
+                cc_.on_train(t);
+                if (cc_csv_)
+                    std::fprintf(cc_csv_, "%" PRIu64 ",%u,%u,%u,%u,%d,%d,%d,%.0f,%.1f,%.0f,%u,%" PRIu64 ",%d,%.3f,%d\n",
+                                 now, t.frame_id, t.pkts_rx, t.pkts_sent, t.bytes_rx, diff32(t.last_send, t.first_send),
+                                 diff32(t.last_rx, t.first_rx), diff32(t.first_rx, t.first_send), cc_.queue_delay_us(),
+                                 cc_.trend_us_per_frame(), cc_.capacity_kbps(), cc_.target_kbps(),
+                                 cc_.pacing_bps() / 1000, int(cc_.last_action()), cc_.fec_ratio(), cc_.min_parity());
                 break;
             }
             case MsgType::LossReport: {
@@ -655,6 +669,14 @@ void Session::send_stats(uint64_t now) {
         hs.target_bitrate_kbps = cc_.target_kbps();
         hs.est_capacity_kbps = uint32_t(cc_.capacity_kbps());
         hs.fec_permille = uint16_t(cc_.fec_ratio() * 1000);
+        cc_qd_ = cc_.queue_delay_us();
+        cc_trend_ = cc_.trend_us_per_frame();
+        for (int i = 0; i < 4; ++i) {
+            uint64_t c = cc_.action_count(SftCc::Action(i));
+            cc_act_[i] = c - cc_act_prev_[i];
+            cc_act_prev_[i] = c;
+        }
+        cc_minp_ = cc_.min_parity();
     }
     {
         std::lock_guard<std::mutex> lk(vid_mu_);
@@ -676,13 +698,14 @@ void Session::send_stats(uint64_t now) {
         std::fprintf(stderr,
                      "swagstreamd: %.0fs sent %u fr (IDR %u) | rate tgt %u act %u cap %u kbit/s | fec %.1f%% | "
                      "send p50 %u us | nack %u | loss %u/%u burst %u | client fr rx %u dec %u pres %u drop %u, "
-                     "decode p50 %u us\n",
+                     "decode p50 %u us | cc qd %.0f us trend %.0f, last 1 s hold/inc/dec/cong %u/%u/%u/%u, min parity %d\n",
                      double(now - created_) / 1e6, hs.frames_sent, hs.idr_count, hs.target_bitrate_kbps,
                      hs.actual_bitrate_kbps, hs.est_capacity_kbps, hs.fec_permille / 10.0, hs.send_us_p50,
                      hs.nack_repairs, last_loss_.lost_total, last_loss_.rx_total, last_loss_.max_burst,
                      last_client_stats_.frames_rx, last_client_stats_.frames_decoded,
                      last_client_stats_.frames_presented, last_client_stats_.frames_dropped,
-                     last_client_stats_.decode_us_p50);
+                     last_client_stats_.decode_us_p50, cc_qd_, cc_trend_, unsigned(cc_act_[0]), unsigned(cc_act_[1]),
+                     unsigned(cc_act_[2]), unsigned(cc_act_[3]), cc_minp_);
     }
 }
 

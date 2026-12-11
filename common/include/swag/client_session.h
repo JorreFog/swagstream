@@ -3,6 +3,7 @@
 #pragma once
 #include <atomic>
 #include <functional>
+#include <vector>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -38,13 +39,23 @@ std::optional<PairedHost> pair_with_host(const SockAddr& host, const ClientIdent
 void discover_hosts(const Id16& client_id, int wait_ms,
                     const std::function<void(const DiscoveryAnnounce&, const SockAddr&)>& on_host);
 
+// Packet loss from outer-header seq numbers. Seq is shared by all packet types, which travel in different Wi-Fi
+// access categories (video AF41 = AC_VI, audio/control EF/CS6 = AC_VO) and so overtake each other: a gap only
+// counts as loss once it is still open one report interval later (finalize()), and bursts are runs of seqs
+// that never arrived. lost() is monotonic.
 struct LossTracker {
+    static constexpr uint32_t kRing = 1u << 15;
     bool any = false;
-    uint32_t highest = 0, rx = 0, reordered = 0;
+    uint32_t highest = 0, rx = 0, reordered = 0, too_late = 0;
     uint32_t first = 0;
-    uint16_t burst = 0, max_burst = 0;
+    uint32_t fin = 0;          // next seq to finalize
+    uint32_t lost_final = 0;   // seqs finalized as missing
+    uint32_t run = 0;          // current missing run (carries over finalize calls)
+    uint16_t max_burst = 0;    // longest finalized missing run since the last report
+    std::vector<uint8_t> got = std::vector<uint8_t>(kRing, 0);
     void on_seq(uint32_t seq);
-    uint32_t lost() const { return any ? (highest - first + 1) - rx : 0; }
+    void finalize(uint32_t upto);  // decide all seqs before `upto`
+    uint32_t lost() const { return lost_final; }
 };
 
 class ClientSession {
@@ -125,6 +136,7 @@ private:
     std::unique_ptr<VideoReassembler> reasm_;
     ClockSync clock_;
     LossTracker loss_;
+    uint32_t loss_fin_upto_ = 0;
     mutable std::mutex mu_;  // protects stats snapshots, config, input sender
     InputSender input_{2};
     std::vector<uint8_t> last_input_;

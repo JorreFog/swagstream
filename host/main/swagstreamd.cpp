@@ -30,6 +30,7 @@ static void usage() {
                  "  --no-audio  --no-input  --no-discovery  --no-pairing\n"
                  "  --pin NNNNNN        fixed pairing PIN (testing only)\n"
                  "  --csv FILE          per-frame host timing CSV\n"
+                 "  --cc-csv FILE       per-frame congestion-control trace CSV (train, queue delay, rate, action)\n"
                  "  --config DIR        config dir (default ~/.config/swagstream)\n"
                  "  -v                  verbose stats every second\n");
 }
@@ -75,6 +76,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-pairing") o.allow_pairing = false;
         else if (a == "--pin") o.fixed_pin = next();
         else if (a == "--csv") o.csv_path = next();
+        else if (a == "--cc-csv") o.cc_csv_path = next();
         else if (a == "--config") o.config_dir = next();
         else if (a == "-v") o.verbose = true;
         else { usage(); return a == "-h" || a == "--help" ? 0 : 2; }

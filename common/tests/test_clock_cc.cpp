@@ -2,6 +2,7 @@
 #include <random>
 
 #include "swag/clock.h"
+#include "swag/client_session.h"
 #include "swag/congestion.h"
 #include "swag/stats.h"
 #include "test.h"
@@ -128,4 +129,36 @@ TEST(cc_loss_without_delay_raises_fec_not_cut) {
                 cc.target_kbps());
     CHECK(cc.fec_ratio() > 0.08);
     CHECK(cc.target_kbps() >= before);
+}
+
+TEST(loss_tracker_reorder_is_not_loss) {
+    LossTracker t;
+    // Audio (AC_VO) overtakes 30 queued video packets (AC_VI): 1..10, 41..45, then 11..40 late.
+    for (uint32_t s = 1; s <= 10; ++s) t.on_seq(s);
+    for (uint32_t s = 41; s <= 45; ++s) t.on_seq(s);
+    for (uint32_t s = 11; s <= 40; ++s) t.on_seq(s);
+    t.finalize(t.highest + 1);
+    CHECK(t.lost() == 0 && t.max_burst == 0 && t.reordered == 30);
+    // Real loss: 46..49 never arrive (burst 4), 50..60 do; 70 lost alone.
+    for (uint32_t s = 50; s <= 69; ++s) t.on_seq(s);
+    for (uint32_t s = 71; s <= 80; ++s) t.on_seq(s);
+    t.finalize(75);
+    CHECK(t.lost() == 5 && t.max_burst == 4);
+    // A packet arriving after its seq was finalized does not change the count.
+    t.on_seq(47);
+    CHECK(t.lost() == 5 && t.too_late == 1);
+}
+
+TEST(cc_ignores_shrinking_lost_total) {
+    SftCc cc;
+    LossReport l;
+    l.rx_total = 1000;
+    l.lost_total = 30;
+    cc.on_loss(l);
+    l.rx_total = 2000;
+    l.lost_total = 0;  // old client: late reorders shrank the count
+    cc.on_loss(l);
+    l.rx_total = 3000;
+    cc.on_loss(l);
+    CHECK(cc.fec_ratio() < 0.06);
 }

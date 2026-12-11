@@ -47,6 +47,7 @@ struct ServerOptions {
     bool audio = true;
     bool input = true;
     std::string csv_path;       // per-frame host timing CSV
+    std::string cc_csv_path;    // per-TRAIN_REPORT congestion-control trace CSV
     bool verbose = false;
 };
 

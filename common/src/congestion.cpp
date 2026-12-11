@@ -24,8 +24,10 @@ uint32_t SftCc::max_frame_bytes() const {
 
 void SftCc::on_loss(const LossReport& l) {
     if (have_loss_) {
-        uint32_t dl = l.lost_total - last_lost_;
-        uint32_t dr = l.rx_total - last_rx_;
+        // Clients before the finalized LossTracker could report a shrinking lost_total (late reorders): never
+        // let that wrap into a huge loss.
+        uint32_t dl = diff32(l.lost_total, last_lost_) > 0 ? l.lost_total - last_lost_ : 0;
+        uint32_t dr = diff32(l.rx_total, last_rx_) > 0 ? l.rx_total - last_rx_ : 0;
         double r = (dl + dr) ? double(dl) / double(dl + dr) : 0.0;
         loss_ewma_ = 0.7 * loss_ewma_ + 0.3 * r;
         loss_recent_ = dl > 0;

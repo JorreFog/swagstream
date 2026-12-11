@@ -8,21 +8,39 @@ namespace swag {
 void LossTracker::on_seq(uint32_t seq) {
     if (!any) {
         any = true;
-        first = highest = seq;
+        first = highest = fin = seq;
         rx = 1;
+        got[seq & (kRing - 1)] = 1;
         return;
     }
-    int32_t d = diff32(seq, highest);
+    if (diff32(seq, fin) < 0) {  // arrived after it was already counted lost
+        ++too_late;
+        return;
+    }
     ++rx;
+    int32_t d = diff32(seq, highest);
     if (d > 0) {
-        uint32_t gap = uint32_t(d - 1);
-        if (gap) {
-            burst = uint16_t(std::min<uint32_t>(gap, 65535));
-            if (burst > max_burst) max_burst = burst;
-        }
+        if (uint32_t(diff32(seq, fin)) >= kRing - 1) finalize(seq - (kRing / 2));  // huge jump: keep the ring valid
+        for (uint32_t s = highest + 1; s != seq; ++s) got[s & (kRing - 1)] = 0;
         highest = seq;
     } else {
         ++reordered;
+    }
+    got[seq & (kRing - 1)] = 1;
+}
+
+void LossTracker::finalize(uint32_t upto) {
+    if (!any) return;
+    if (diff32(upto, highest) > 0) upto = highest + 1;
+    while (diff32(upto, fin) > 0) {
+        if (got[fin & (kRing - 1)]) {
+            run = 0;
+        } else {
+            ++lost_final;
+            ++run;
+            if (run > max_burst) max_burst = uint16_t(std::min<uint32_t>(run, 65535));
+        }
+        ++fin;
     }
 }
 
@@ -411,6 +429,9 @@ ClientSession::State ClientSession::run() {
             LossReport l;
             {
                 std::lock_guard<std::mutex> lk(mu_);
+                // Seqs up to the highest seen one report ago (>= 100 ms) are final now.
+                loss_.finalize(loss_fin_upto_);
+                loss_fin_upto_ = loss_.highest + 1;
                 l.highest_seq = loss_.highest;
                 l.rx_total = loss_.rx;
                 l.lost_total = loss_.lost();
