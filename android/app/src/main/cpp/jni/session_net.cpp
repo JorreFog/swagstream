@@ -62,7 +62,7 @@ public:
         c.panel_max_nits = uint16_t(p.panel_max_nits);
         c.panel_min_millinits = uint16_t(p.panel_min_millinits);
         c.audio_channels = uint8_t(p.audio_channels ? p.audio_channels : 2);
-        c.features = feat::kNack | feat::kFrameAckRef | feat::kTouch | feat::kAudioRedundancy;
+        c.features = feat::kNack | feat::kFrameAckRef | feat::kTouch | feat::kAudioRedundancy | feat::kPhaseAlign;
         c.want_w = uint16_t(p.want_w); c.want_h = uint16_t(p.want_h); c.want_fps_mhz = uint32_t(p.want_fps_mhz);
 
         ClientSession::Callbacks cb;
@@ -311,6 +311,17 @@ private:
         meta.rx_first_ns = int64_t(f.first_rx_us) * 1000;
         meta.rx_last_ns = int64_t(f.complete_us) * 1000;
         const int r = swv_submit(video_, &meta, f.data, f.size, key ? SWV_IN_KEYFRAME : 0);
+        // phase alignment feed (PROTOCOL VSYNC_REPORT): every 12 frames (~100 ms at 120 fps)
+        if (cs_ && ++vsync_ctr_ % 12 == 0) {
+            swv_vsync v{};
+            if (swv_get_vsync(video_, &v) == 0 && v.samples > 0) {
+                VsyncReport vr;
+                vr.last_vsync = uint64_t(v.last_latch_ns / 1000);
+                vr.period_ns = uint32_t(v.period_ns);
+                vr.present_margin_us = v.margin_us;
+                cs_->send_vsync_report(vr);
+            }
+        }
         if (r == -1 && !decoder_dead_logged_) { decoder_dead_logged_ = true; LOGW("decoder dead"); }
 #else
         (void)f;
@@ -393,6 +404,7 @@ private:
     bool have_cfg_video_ = false;
     bool need_key_ = true;
     bool decoder_dead_logged_ = false;
+    uint32_t vsync_ctr_ = 0;
     std::atomic<bool> harness_on_{false};
 #ifdef SWAG_HAVE_VIDEO
     swv_session* video_ = nullptr;
