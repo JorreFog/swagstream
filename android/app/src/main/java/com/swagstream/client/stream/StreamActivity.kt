@@ -141,8 +141,10 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private fun connect() {
         val addr = intent.getStringExtra(EXTRA_ADDRESS) ?: return finish()
         val port = intent.getIntExtra(EXTRA_PORT, 9900)
-        val key = intent.getStringExtra(EXTRA_PAIR_KEY).orEmpty()
-        val hostId = intent.getStringExtra(EXTRA_HOST_ID).orEmpty()
+        // adb/harness starts may omit the key: use the paired host saved for this address
+        val saved = com.swagstream.client.data.HostStore(this).load().firstOrNull { it.address == addr && it.paired }
+        val key = intent.getStringExtra(EXTRA_PAIR_KEY).orEmpty().ifEmpty { saved?.pairKey.orEmpty() }
+        val hostId = intent.getStringExtra(EXTRA_HOST_ID).orEmpty().ifEmpty { saved?.hostId.orEmpty() }
         val m = windowManager.currentWindowMetrics.bounds
         val hdrCaps = display?.hdrCapabilities
         val caps = intArrayOf(
