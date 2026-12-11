@@ -25,6 +25,10 @@ enum class RefPolicy : uint8_t {
     AckedOnly = 2,   // always predict from the newest frame the client acknowledged (needs LTR support)
 };
 
+// Colour: Auto follows what KWin sends to the plug (HDR_OUTPUT_METADATA PQ/HLG -> BT.2020 PQ/HLG Main10 with
+// mastering-display + CLL metadata on key frames; otherwise BT.709 SDR). Changes mid-stream -> new IDR.
+enum class ColorMode : uint8_t { Auto = 0, Sdr = 1, Hdr = 2 };
+
 struct VideoConfig {
     VideoSource source = VideoSource::Kms;
     std::string connector = "HDMI-A-1";  // Kms source
@@ -41,6 +45,7 @@ struct VideoConfig {
     bool subframe_readback = false;        // deliver slices as each finishes (forces split_mode = disabled)
     RefPolicy ref_policy = RefPolicy::Optimistic;
     bool spatial_aq = false;
+    ColorMode color = ColorMode::Auto;      // HDR needs ten_bit
     // Test pattern only:
     float pattern_noise = 0.0f;            // 0..1 per-pixel noise amplitude (encoder load)
 };
@@ -65,6 +70,8 @@ struct EncodedSlice {
     size_t size = 0;
     FrameTimes times;
     uint64_t source_frame_number = 0;  // test pattern frame counter (0 for Kms)
+    bool hdr = false;                  // BT.2020 + PQ/HLG (metadata in-band on key frames)
+    uint8_t transfer = 1;              // VUI transfer_characteristics: 1 BT.709, 16 PQ, 18 HLG
 };
 
 using SliceCallback = std::function<void(const EncodedSlice&)>;

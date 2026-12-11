@@ -45,6 +45,13 @@ int main(int argc, char **argv) {
                info.width, info.height, (const char *)&info.pixel_format, (unsigned long long)info.modifier,
                info.num_planes, info.pitches[0], info.offsets[0]);
     }
+    swag_kms_hdr_state hs;
+    if (swag_kms_hdr(&t, &hs) == 0)
+        printf("colorspace=%u hdr_metadata=%d eotf=%u max_lum=%u min_lum=%u(0.0001) max_cll=%u max_fall=%u "
+               "R=(%u,%u) G=(%u,%u) B=(%u,%u) W=(%u,%u)\n",
+               hs.colorspace, hs.has_metadata, hs.eotf, hs.max_lum, hs.min_lum, hs.max_cll, hs.max_fall,
+               hs.primaries[0][0], hs.primaries[0][1], hs.primaries[1][0], hs.primaries[1][1], hs.primaries[2][0],
+               hs.primaries[2][1], hs.white[0], hs.white[1]);
     int h = swag_kms_can_get_handles(&t);
     printf("can_get_handles=%d (%s)\n", h, h > 0 ? "master or CAP_SYS_ADMIN" : "no: needs CAP_SYS_ADMIN helper");
 

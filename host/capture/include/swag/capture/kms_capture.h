@@ -20,6 +20,19 @@ struct KmsCaptureOptions {
     bool allow_direct = true;  // use GETFB2 in-process if this process can get handles
 };
 
+// What the compositor is sending to the connector (Colorspace + HDR_OUTPUT_METADATA).
+struct HdrInfo {
+    bool hdr = false;        // eotf is PQ or HLG
+    uint8_t eotf = 0;        // 0 SDR, 2 PQ (SMPTE ST 2084), 3 HLG
+    bool bt2020 = false;     // Colorspace BT2020_RGB/YCC
+    uint16_t primaries[3][2] = {};  // R,G,B x,y in 0.00002 units
+    uint16_t white[2] = {};
+    uint16_t max_lum = 0;    // cd/m2
+    uint16_t min_lum = 0;    // 0.0001 cd/m2
+    uint16_t max_cll = 0, max_fall = 0;
+    bool operator==(const HdrInfo&) const = default;
+};
+
 struct KmsModeInfo {
     uint32_t crtc_id = 0, plane_id = 0;
     uint32_t width = 0, height = 0;
@@ -42,6 +55,7 @@ public:
     bool acquire(FrameDesc& out, std::string* err);
 
     KmsModeInfo mode() const;
+    HdrInfo hdr() const;  // reads connector properties (~10 us, unprivileged)
     bool via_helper() const;
     std::string describe() const;  // human-readable path/privilege summary
 

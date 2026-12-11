@@ -296,6 +296,22 @@ KmsModeInfo KmsCapture::mode() const {
     return m;
 }
 
+HdrInfo KmsCapture::hdr() const {
+    HdrInfo h;
+    swag_kms_hdr_state st;
+    if (swag_kms_hdr(&impl_->t, &st) != 0) return h;
+    h.eotf = st.has_metadata ? st.eotf : 0;
+    h.hdr = h.eotf == 2 || h.eotf == 3;
+    h.bt2020 = st.colorspace == 9 || st.colorspace == 10;
+    memcpy(h.primaries, st.primaries, sizeof h.primaries);
+    memcpy(h.white, st.white, sizeof h.white);
+    h.max_lum = st.max_lum;
+    h.min_lum = st.min_lum;
+    h.max_cll = st.max_cll;
+    h.max_fall = st.max_fall;
+    return h;
+}
+
 bool KmsCapture::via_helper() const { return !impl_->direct; }
 
 std::string KmsCapture::describe() const {

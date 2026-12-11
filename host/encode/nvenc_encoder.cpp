@@ -5,6 +5,8 @@
 #include <sched.h>
 #include <time.h>
 
+#include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 namespace swag::encode {
@@ -27,6 +29,51 @@ GUID preset_guid(int p) {
     case 7: return NV_ENC_PRESET_P7_GUID;
     default: return NV_ENC_PRESET_P1_GUID;
     }
+}
+void put_leb128(std::vector<uint8_t>& o, uint32_t v) {
+    do {
+        uint8_t b = v & 0x7f;
+        v >>= 7;
+        if (v) b |= 0x80;
+        o.push_back(b);
+    } while (v);
+}
+void put_be16(std::vector<uint8_t>& o, uint32_t v) {
+    o.push_back(uint8_t(v >> 8));
+    o.push_back(uint8_t(v));
+}
+void put_be32(std::vector<uint8_t>& o, uint32_t v) {
+    put_be16(o, v >> 16);
+    put_be16(o, v & 0xffff);
+}
+// AV1 metadata OBUs (HDR_CLL + HDR_MDCV, AV1 spec 5.8.3/5.8.4). NVENC 13.1 on Linux did not emit them for
+// AV1 even with outputMasteringDisplay/outputMaxCll + the pic-param pointers set (verified with an OBU dump).
+std::vector<uint8_t> av1_hdr_obus(const MASTERING_DISPLAY_INFO& m, const CONTENT_LIGHT_LEVEL& c) {
+    std::vector<uint8_t> out;
+    auto obu = [&](const std::vector<uint8_t>& payload) {
+        out.push_back(0x2A);  // obu_type 5 (METADATA), has_size_field
+        put_leb128(out, uint32_t(payload.size()));
+        out.insert(out.end(), payload.begin(), payload.end());
+    };
+    std::vector<uint8_t> cll;
+    put_leb128(cll, 1);  // METADATA_TYPE_HDR_CLL
+    put_be16(cll, c.maxContentLightLevel);
+    put_be16(cll, c.maxPicAverageLightLevel);
+    cll.push_back(0x80);  // trailing bits
+    obu(cll);
+    std::vector<uint8_t> md;
+    put_leb128(md, 2);  // METADATA_TYPE_HDR_MDCV
+    for (const CHROMA_POINTS* p : {&m.r, &m.g, &m.b}) {
+        put_be16(md, p->x);
+        put_be16(md, p->y);
+    }
+    put_be16(md, m.whitePoint.x);
+    put_be16(md, m.whitePoint.y);
+    put_be32(md, m.maxLuma);
+    put_be32(md, m.minLuma);
+    md.push_back(0x80);
+    obu(md);
+    return out;
 }
 }  // namespace
 
@@ -149,6 +196,29 @@ bool NvencEncoder::init(const std::vector<gpu::EncoderSurface>& surfaces, std::s
     rc.multiPass = NV_ENC_MULTI_PASS_DISABLED;
     rc.lowDelayKeyFrameScale = 1;
     const NV_ENC_BIT_DEPTH depth = cfg_.ten_bit ? NV_ENC_BIT_DEPTH_10 : NV_ENC_BIT_DEPTH_8;
+    const bool hdr = cfg_.color.hdr;
+    if (!hdr) cfg_.color.transfer = 1;
+    if (hdr && cfg_.color.has_mastering) {
+        // HEVC SEI: chromaticities in 0.00002 (same as the HDMI infoframe), luminance in 0.0001 cd/m2.
+        // AV1 metadata: chromaticities 0.16 fixed point, max luminance 24.8, min 18.14.
+        const auto& c = cfg_.color;
+        auto chroma = [&](uint16_t v) -> uint16_t {
+            return cfg_.codec == VideoCodec::AV1 ? uint16_t(std::min(65535.0, v * 0.00002 * 65536.0 + 0.5)) : v;
+        };
+        mastering_.r = {chroma(c.primaries[0][0]), chroma(c.primaries[0][1])};
+        mastering_.g = {chroma(c.primaries[1][0]), chroma(c.primaries[1][1])};
+        mastering_.b = {chroma(c.primaries[2][0]), chroma(c.primaries[2][1])};
+        mastering_.whitePoint = {chroma(c.white[0]), chroma(c.white[1])};
+        if (cfg_.codec == VideoCodec::AV1) {
+            mastering_.maxLuma = c.max_lum_cd << 8;
+            mastering_.minLuma = uint32_t(double(c.min_lum_1e4) / 10000.0 * 16384.0 + 0.5);
+        } else {
+            mastering_.maxLuma = c.max_lum_cd * 10000u;
+            mastering_.minLuma = c.min_lum_1e4;
+        }
+        cll_.maxContentLightLevel = c.max_cll;
+        cll_.maxPicAverageLightLevel = c.max_fall;
+    }
     if (cfg_.codec == VideoCodec::HEVC) {
         auto& h = enc_cfg_.encodeCodecConfig.hevcConfig;
         h.idrPeriod = NVENC_INFINITE_GOPLENGTH;
@@ -167,9 +237,11 @@ bool NvencEncoder::init(const std::vector<gpu::EncoderSurface>& surfaces, std::s
         v.videoFormat = NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED;
         v.videoFullRangeFlag = 0;
         v.colourDescriptionPresentFlag = 1;
-        v.colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
-        v.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709;
-        v.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT709;
+        v.colourPrimaries = hdr ? NV_ENC_VUI_COLOR_PRIMARIES_BT2020 : NV_ENC_VUI_COLOR_PRIMARIES_BT709;
+        v.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC(cfg_.color.transfer);
+        v.colourMatrix = hdr ? NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL : NV_ENC_VUI_MATRIX_COEFFS_BT709;
+        h.outputMasteringDisplay = hdr && cfg_.color.has_mastering;
+        h.outputMaxCll = hdr && cfg_.color.has_mastering;
         v.chromaSampleLocationFlag = 1;
         v.chromaSampleLocationTop = 0;
         v.chromaSampleLocationBot = 0;
@@ -185,9 +257,11 @@ bool NvencEncoder::init(const std::vector<gpu::EncoderSurface>& surfaces, std::s
         a.maxNumRefFramesInDPB = uint32_t(cfg_.dpb_frames);
         a.enableLTR = ltr_n > 0;
         a.ltrNumFrames = uint32_t(ltr_n);
-        a.colorPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
-        a.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709;
-        a.matrixCoefficients = NV_ENC_VUI_MATRIX_COEFFS_BT709;
+        a.colorPrimaries = hdr ? NV_ENC_VUI_COLOR_PRIMARIES_BT2020 : NV_ENC_VUI_COLOR_PRIMARIES_BT709;
+        a.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC(cfg_.color.transfer);
+        a.matrixCoefficients = hdr ? NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL : NV_ENC_VUI_MATRIX_COEFFS_BT709;
+        a.outputMasteringDisplay = hdr && cfg_.color.has_mastering;
+        a.outputMaxCll = hdr && cfg_.color.has_mastering;
         a.colorRange = 0;
         a.chromaSamplePosition = 1;  // CSP_VERTICAL = left-cosited, matches our CSC
     } else {
@@ -298,6 +372,15 @@ bool NvencEncoder::encode(const EncodeRequest& req, EncodeResult& out, const Sub
     p.inputTimeStamp = req.frame_id;
     p.frameIdx = uint32_t(req.frame_id);
     if (req.force_idr) p.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
+    if (req.force_idr && cfg_.color.hdr && cfg_.color.has_mastering) {
+        if (cfg_.codec == VideoCodec::HEVC) {
+            p.codecPicParams.hevcPicParams.pMasteringDisplay = &mastering_;
+            p.codecPicParams.hevcPicParams.pMaxCll = &cll_;
+        } else if (cfg_.codec == VideoCodec::AV1) {
+            p.codecPicParams.av1PicParams.pMasteringDisplay = &mastering_;
+            p.codecPicParams.av1PicParams.pMaxCll = &cll_;
+        }
+    }
     if (cfg_.use_ltr) {
         auto set_ltr = [&](auto& cp) {
             if (req.ltr_mark_slot >= 0) {
@@ -374,6 +457,29 @@ bool NvencEncoder::encode(const EncodeRequest& req, EncodeResult& out, const Sub
         out.bitstream.assign(ptr, ptr + l.bitstreamSizeInBytes);
     }
     out.num_slices = l.numSlices;
+    if (cfg_.codec == VideoCodec::AV1 && req.force_idr && cfg_.color.hdr && cfg_.color.has_mastering &&
+        !cfg_.subframe) {
+        // Insert after the temporal delimiter + sequence header OBUs, before the frame.
+        size_t pos = 0;
+        auto& bs = out.bitstream;
+        while (pos < bs.size()) {
+            uint8_t h = bs[pos];
+            int type = (h >> 3) & 15;
+            if (type != 1 && type != 2) break;
+            size_t q = pos + 1 + ((h >> 2) & 1);
+            uint32_t sz = 0;
+            int shift = 0;
+            while (q < bs.size()) {
+                uint8_t b = bs[q++];
+                sz |= uint32_t(b & 0x7f) << shift;
+                shift += 7;
+                if (!(b & 0x80)) break;
+            }
+            pos = q + sz;
+        }
+        auto md = av1_hdr_obus(mastering_, cll_);
+        bs.insert(bs.begin() + long(std::min(pos, bs.size())), md.begin(), md.end());
+    }
     if (init_.reportSliceOffsets)
         out.slice_offsets.assign(slice_offsets_buf_.begin(), slice_offsets_buf_.begin() + std::min<size_t>(l.numSlices, slice_offsets_buf_.size()));
     out.keyframe = l.pictureType == NV_ENC_PIC_TYPE_IDR || l.pictureType == NV_ENC_PIC_TYPE_I;
@@ -417,10 +523,11 @@ bool NvencEncoder::set_bitrate(uint32_t kbps, std::string* err) {
 }
 
 std::string NvencEncoder::describe() const {
-    char b[256];
-    snprintf(b, sizeof b, "%s %s P%d ULL CBR %u kbps vbv=%.2f frames split=%d slices=%d subframe=%d ltr=%d dpb=%d",
+    char b[320];
+    snprintf(b, sizeof b, "%s %s %s P%d ULL CBR %u kbps vbv=%.2f frames split=%d slices=%d subframe=%d ltr=%d dpb=%d",
              cfg_.codec == VideoCodec::AV1 ? "AV1" : cfg_.codec == VideoCodec::H264 ? "H264" : "HEVC",
-             cfg_.ten_bit ? "10-bit" : "8-bit", cfg_.preset, cfg_.bitrate_kbps, cfg_.vbv_frames, int(init_.splitEncodeMode),
+             cfg_.ten_bit ? "10-bit" : "8-bit",
+             cfg_.color.hdr ? (cfg_.color.transfer == 18 ? "BT2020-HLG" : "BT2020-PQ") : "BT709", cfg_.preset, cfg_.bitrate_kbps, cfg_.vbv_frames, int(init_.splitEncodeMode),
              cfg_.slices, cfg_.subframe ? 1 : 0, cfg_.ltr_frames, cfg_.dpb_frames);
     return b + stream_note_;
 }

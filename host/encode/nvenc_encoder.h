@@ -24,6 +24,18 @@ struct NvencCaps {
     std::string describe() const;
 };
 
+// Colour signalling (VUI / AV1 colour config + HDR metadata SEI/OBU on key frames).
+struct ColorInfo {
+    bool hdr = false;  // BT.2020 + PQ/HLG; else BT.709 SDR
+    uint8_t transfer = 1;  // VUI transfer: 1 BT.709, 16 PQ, 18 HLG
+    bool has_mastering = false;
+    uint16_t primaries[3][2] = {};  // R,G,B in 0.00002 units
+    uint16_t white[2] = {};
+    uint32_t max_lum_cd = 0;   // cd/m2
+    uint32_t min_lum_1e4 = 0;  // 0.0001 cd/m2
+    uint16_t max_cll = 0, max_fall = 0;
+};
+
 struct NvencConfig {
     VideoCodec codec = VideoCodec::HEVC;
     uint32_t width = 1920, height = 1080, fps = 120;
@@ -39,6 +51,7 @@ struct NvencConfig {
     bool use_ltr = false;   // LTR per-picture mode (AckedOnly policy / explicit ref selection)
     int ltr_frames = 0;     // 0 = max supported
     int dpb_frames = 6;     // maxNumRefFramesInDPB (reference window for invalidation)
+    ColorInfo color;
 };
 
 struct EncodeRequest {
@@ -100,6 +113,8 @@ private:
     std::vector<uint32_t> slice_offsets_buf_;
     CUstream io_stream_ = nullptr;
     std::string stream_note_;
+    MASTERING_DISPLAY_INFO mastering_{};
+    CONTENT_LIGHT_LEVEL cll_{};
 };
 
 }  // namespace swag::encode

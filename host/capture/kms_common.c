@@ -323,3 +323,55 @@ int swag_kms_can_get_handles(const swag_kms_target *t) {
     }
     return has;
 }
+
+int swag_kms_hdr(const swag_kms_target *t, swag_kms_hdr_state *out) {
+    memset(out, 0, sizeof *out);
+    struct drm_mode_obj_get_properties gp;
+    memset(&gp, 0, sizeof gp);
+    gp.obj_id = t->connector_id;
+    gp.obj_type = DRM_MODE_OBJECT_CONNECTOR;
+    int r = xioctl(t->fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &gp);
+    if (r) return r;
+    uint32_t n = gp.count_props;
+    uint32_t *props = fetch_ids(n);
+    uint64_t *vals = n ? (uint64_t *)calloc(n, sizeof(uint64_t)) : NULL;
+    gp.props_ptr = (uintptr_t)props;
+    gp.prop_values_ptr = (uintptr_t)vals;
+    r = xioctl(t->fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &gp);
+    for (uint32_t i = 0; !r && i < gp.count_props && i < n; i++) {
+        struct drm_mode_get_property p;
+        memset(&p, 0, sizeof p);
+        p.prop_id = props[i];
+        if (xioctl(t->fd, DRM_IOCTL_MODE_GETPROPERTY, &p)) continue;
+        if (strcmp(p.name, "Colorspace") == 0) {
+            out->colorspace = (uint32_t)vals[i];
+            out->valid = 1;
+        } else if (strcmp(p.name, "HDR_OUTPUT_METADATA") == 0 && vals[i]) {
+            struct hdr_output_metadata md;
+            memset(&md, 0, sizeof md);
+            struct drm_mode_get_blob b;
+            memset(&b, 0, sizeof b);
+            b.blob_id = (uint32_t)vals[i];
+            b.length = sizeof md;
+            b.data = (uintptr_t)&md;
+            if (xioctl(t->fd, DRM_IOCTL_MODE_GETPROPBLOB, &b) == 0) {
+                const struct hdr_metadata_infoframe *f = &md.hdmi_metadata_type1;
+                out->has_metadata = 1;
+                out->eotf = f->eotf;
+                for (int k = 0; k < 3; k++) {
+                    out->primaries[k][0] = f->display_primaries[k].x;
+                    out->primaries[k][1] = f->display_primaries[k].y;
+                }
+                out->white[0] = f->white_point.x;
+                out->white[1] = f->white_point.y;
+                out->max_lum = f->max_display_mastering_luminance;
+                out->min_lum = f->min_display_mastering_luminance;
+                out->max_cll = f->max_cll;
+                out->max_fall = f->max_fall;
+            }
+        }
+    }
+    free(props);
+    free(vals);
+    return r;
+}

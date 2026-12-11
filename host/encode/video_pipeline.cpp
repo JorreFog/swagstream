@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <atomic>
 #include <cmath>
 #include <deque>
@@ -55,6 +56,8 @@ public:
     uint64_t lost_first = 0, lost_last = 0;  // pending loss report (0 = none)
     bool want_idr = false;
     uint32_t want_bitrate = 0;
+    uint32_t cur_bitrate = 0;
+    gpu::CscOptions csc_opt;
     std::atomic<bool> marker{false};
 
     // stats (guarded by mu)
@@ -66,6 +69,7 @@ public:
     uint64_t next_frame_id = 1;
     int surface = 0;
     bool need_idr = true;
+    uint64_t hdr_check = 0;
 
     ~PipelineImpl() override { stop(); }
 
@@ -78,6 +82,48 @@ public:
                                                                                : gpu::YuvFormat::NV12,
                                    3, err);
         if (!csc) return false;
+        if (cfg.source == VideoSource::Kms) {
+            capture::KmsCaptureOptions ko;
+            ko.connector = cfg.connector;
+            kms = capture::KmsCapture::open(ko, err);
+            if (!kms) return false;
+            hdr_state = kms->hdr();
+        } else {
+            pattern = gpu::TestPattern::create(*gpu, cfg.width, cfg.height, cfg.ten_bit, 3, err);
+            if (!pattern) return false;
+            if (cfg.color == ColorMode::Hdr) {  // synthetic: pattern values are taken as PQ code values
+                hdr_state.hdr = true;
+                hdr_state.eotf = 2;
+                hdr_state.bt2020 = true;
+            }
+        }
+        if (!make_encoder(err)) return false;
+        make_desc();
+        return true;
+    }
+
+    capture::HdrInfo hdr_state;
+
+    encode::ColorInfo color_for(const capture::HdrInfo& h) const {
+        encode::ColorInfo c;
+        bool want_hdr = cfg.color == ColorMode::Hdr || (cfg.color == ColorMode::Auto && h.hdr);
+        if (cfg.color == ColorMode::Sdr) want_hdr = false;
+        if (!want_hdr || !cfg.ten_bit) return c;
+        c.hdr = true;
+        c.transfer = h.eotf == 3 ? 18 : 16;
+        if (h.max_lum) {
+            c.has_mastering = true;
+            memcpy(c.primaries, h.primaries, sizeof c.primaries);
+            memcpy(c.white, h.white, sizeof c.white);
+            c.max_lum_cd = h.max_lum;
+            c.min_lum_1e4 = h.min_lum;
+            c.max_cll = h.max_cll;
+            c.max_fall = h.max_fall;
+        }
+        return c;
+    }
+
+    bool make_encoder(std::string* err) {
         std::vector<gpu::EncoderSurface> surfs;
         for (int i = 0; i < csc->num_surfaces(); i++) surfs.push_back(csc->surface(i));
         encode::NvencConfig ec;
@@ -86,7 +132,7 @@ public:
         ec.height = cfg.height;
         ec.fps = cfg.fps;
         ec.ten_bit = cfg.ten_bit;
-        ec.bitrate_kbps = cfg.bitrate_kbps;
+        ec.bitrate_kbps = cur_bitrate ? cur_bitrate : cfg.bitrate_kbps;
         ec.vbv_frames = cfg.vbv_frames;
         ec.preset = cfg.preset;
         ec.split_mode = cfg.split_mode;
@@ -99,22 +145,25 @@ public:
             ec.ltr_frames = 4;  // LTR slots in rotation; DPB must hold them plus short-term refs
             ec.dpb_frames = 6;
         }
+        ec.color = color_for(hdr_state);
+        enc.reset();
         enc = encode::NvencEncoder::create(*gpu, ec, surfs, err);
         if (!enc) return false;
-        if (cfg.source == VideoSource::Kms) {
-            capture::KmsCaptureOptions ko;
-            ko.connector = cfg.connector;
-            kms = capture::KmsCapture::open(ko, err);
-            if (!kms) return false;
-        } else {
-            pattern = gpu::TestPattern::create(*gpu, cfg.width, cfg.height, cfg.ten_bit, 3, err);
-            if (!pattern) return false;
+        csc_opt = gpu::CscOptions{};
+        if (ec.color.hdr) {  // BT.2020 non-constant-luminance matrix; transfer untouched (PQ/HLG code values)
+            csc_opt.kr = 0.2627f;
+            csc_opt.kb = 0.0593f;
         }
+        need_idr = true;
+        return true;
+    }
+
+    void make_desc() {
         desc = "source=" + (kms ? "kms " + kms->describe() : std::string("test-pattern dma-buf")) + " | gpu=" +
                gpu->device_name + " queue=" + (gpu->async_compute ? "async-compute" : "compute") + "/" +
                gpu->queue_priority + " | enc=" + enc->describe() + " | " + enc->caps().describe();
-        return true;
     }
+
 
     bool start(SliceCallback c, std::string* err) override {
         if (running) {
@@ -195,9 +244,8 @@ public:
             dropped++;
             return true;
         }
-        gpu::CscOptions co;
         gpu::CscTiming ct;
-        if (!csc->convert(*im, surface, co, &ct, &err)) {
+        if (!csc->convert(*im, surface, csc_opt, &ct, &err)) {
             fprintf(stderr, "swag video: csc: %s\n", err.c_str());
             return false;
         }
@@ -212,6 +260,7 @@ public:
             std::lock_guard<std::mutex> l(mu);
             if (want_bitrate) {
                 if (!enc->set_bitrate(want_bitrate, &err)) fprintf(stderr, "swag video: %s\n", err.c_str());
+                else cur_bitrate = want_bitrate;
                 want_bitrate = 0;
             }
             if (want_idr) {
@@ -275,6 +324,8 @@ public:
                 es.times = times;
                 es.times.encode_done_ns = mono_ns();
                 es.source_frame_number = f.frame_number;
+                es.hdr = enc->config().color.hdr;
+                es.transfer = enc->config().color.transfer;
                 (void)s0;
                 (void)s1;
                 if (cb) cb(es);
@@ -300,6 +351,8 @@ public:
                 es.size = er.bitstream.size();
                 es.times = times;
                 es.source_frame_number = f.frame_number;
+                es.hdr = enc->config().color.hdr;
+                es.transfer = enc->config().color.transfer;
                 cb(es);
             } else {
                 for (size_t i = 0; i < ns; i++) {
@@ -317,6 +370,8 @@ public:
                     es.size = e - b;
                     es.times = times;
                     es.source_frame_number = f.frame_number;
+                    es.hdr = enc->config().color.hdr;
+                    es.transfer = enc->config().color.transfer;
                     cb(es);
                 }
             }
@@ -395,6 +450,19 @@ public:
                 continue;
             }
             credit -= 1.0;
+            if (++hdr_check % 60 == 0 && cfg.color == ColorMode::Auto) {
+                capture::HdrInfo h = kms->hdr();
+                if (!(h == hdr_state)) {  // compositor switched SDR<->HDR or changed metadata: new encoder + IDR
+                    hdr_state = h;
+                    std::string e2;
+                    if (!make_encoder(&e2)) {
+                        fprintf(stderr, "swag video: re-create encoder: %s\n", e2.c_str());
+                        break;
+                    }
+                    std::lock_guard<std::mutex> l(mu);
+                    make_desc();
+                }
+            }
             capture::FrameDesc f;
             std::string err;
             if (!kms->acquire(f, &err)) {

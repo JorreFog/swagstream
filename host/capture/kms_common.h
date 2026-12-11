@@ -54,6 +54,21 @@ int swag_kms_getfb2(int fd, uint32_t fb_id, swag_kms_fb_info *out);
 int swag_kms_export_fb(int fd, swag_kms_fb_info *info, int fds[SWAG_KMS_MAX_PLANES], int *num_unique,
                        int fd_index[SWAG_KMS_MAX_PLANES]);
 
+typedef struct swag_kms_hdr_state {
+    int valid;          // properties found
+    uint32_t colorspace;  // connector "Colorspace" enum value (9 = BT2020_RGB)
+    int has_metadata;   // HDR_OUTPUT_METADATA blob set
+    uint8_t eotf;       // 0 SDR gamma, 2 = SMPTE ST 2084 (PQ), 3 = HLG
+    uint16_t primaries[3][2]; // x,y in 0.00002 units (R,G,B as sent by the compositor)
+    uint16_t white[2];
+    uint16_t max_lum;   // cd/m2
+    uint16_t min_lum;   // 0.0001 cd/m2
+    uint16_t max_cll, max_fall; // cd/m2
+} swag_kms_hdr_state;
+
+// Read the connector's Colorspace + HDR_OUTPUT_METADATA (unprivileged). 0 = ok.
+int swag_kms_hdr(const swag_kms_target *t, swag_kms_hdr_state *out);
+
 // Is this process allowed to see GEM handles (DRM master or CAP_SYS_ADMIN)? Probes with GETFB2.
 int swag_kms_can_get_handles(const swag_kms_target *t);
 

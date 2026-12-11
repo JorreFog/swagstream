@@ -53,7 +53,7 @@ void usage() {
             "usage: swag-capbench [--source pattern|kms] [--seconds S|--frames N] [--codec hevc|av1|h264] [--8bit]\n"
             "  [--bitrate KBPS] [--preset 1..7] [--split MODE] [--slices N] [--subframe] [--noise X] [--fps N]\n"
             "  [--poll-hz HZ] [--connector NAME] [--ref optimistic|acked] [--out FILE] [--csv FILE]\n"
-            "  [--loss FIRST:COUNT[:EVERY]] [--lossy-out FILE] [--aq] [--vbv FRAMES] [--size WxH]\n");
+            "  [--loss FIRST:COUNT[:EVERY]] [--lossy-out FILE] [--aq] [--vbv FRAMES] [--size WxH] [--color auto|sdr|hdr]\n");
 }
 }  // namespace
 
@@ -94,6 +94,10 @@ int main(int argc, char** argv) {
         else if (a == "--lossy-out") lossy_path = next();
         else if (a == "--csv") csv_path = next();
         else if (a == "--aq") cfg.spatial_aq = true;
+        else if (a == "--color") {
+            std::string c = next();
+            cfg.color = c == "hdr" ? swag::ColorMode::Hdr : c == "sdr" ? swag::ColorMode::Sdr : swag::ColorMode::Auto;
+        }
         else if (a == "--vbv") cfg.vbv_frames = float(atof(next()));
         else if (a == "--size") {
             if (sscanf(next(), "%ux%u", &cfg.width, &cfg.height) != 2) {
