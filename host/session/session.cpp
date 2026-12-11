@@ -452,10 +452,13 @@ void Session::start_stream() {
         return;
     }
     applied_kbps_ = cfg_.bitrate_kbps;
-    if (injector_ && o_.source == SourceKind::TestPattern) {
-        // Latency harness: pad slot 15's A button drives the test pattern marker (BOARD 18:57 contract).
+    if (injector_) {
+        // Latency harness: pad slot 15 is reserved (never a real device); its A button drives the test-pattern
+        // marker (BOARD 18:57 contract). Other sources only count the presses.
         injector_->marker_hook = [this](bool on) {
-            if (src_) src_->set_marker(on);
+            if (on != marker_on_) markers_ += on ? 1 : 0;
+            marker_on_ = on;
+            if (src_ && o_.source == SourceKind::TestPattern) src_->set_marker(on);
         };
     }
     std::fprintf(stderr, "swagstreamd: streaming to %s (%s)\n", client_name_.c_str(), src_->describe().c_str());
@@ -738,7 +741,7 @@ void Session::send_stats(uint64_t now) {
         std::fprintf(stderr,
                      "swagstreamd: %.0fs sent %u fr (IDR %u) | rate tgt %u act %u cap %u kbit/s | fec %.1f%% | "
                      "send p50 %u us | nack %u | loss %u/%u burst %u | client fr rx %u dec %u pres %u drop %u, "
-                     "decode p50 %u us | cc qd %.0f us trend %.0f, last 1 s hold/inc/dec/cong %u/%u/%u/%u, min parity %d | phase margin %d us, %u shifts, total %+.0f us\n",
+                     "decode p50 %u us | cc qd %.0f us trend %.0f, last 1 s hold/inc/dec/cong %u/%u/%u/%u, min parity %d | phase margin %d us, %u shifts, total %+.0f us | harness markers %u\n",
                      double(now - created_) / 1e6, hs.frames_sent, hs.idr_count, hs.target_bitrate_kbps,
                      hs.actual_bitrate_kbps, hs.est_capacity_kbps, hs.fec_permille / 10.0, hs.send_us_p50,
                      hs.nack_repairs, last_loss_.lost_total, last_loss_.rx_total, last_loss_.max_burst,
@@ -746,7 +749,7 @@ void Session::send_stats(uint64_t now) {
                      last_client_stats_.frames_presented, last_client_stats_.frames_dropped,
                      last_client_stats_.decode_us_p50, cc_qd_, cc_trend_, unsigned(cc_act_[0]), unsigned(cc_act_[1]),
                      unsigned(cc_act_[2]), unsigned(cc_act_[3]), cc_minp_, last_margin_us_, unsigned(phase_shifts_),
-                     phase_shift_total_us_);
+                     phase_shift_total_us_, unsigned(markers_));
     }
 }
 

@@ -149,6 +149,7 @@ int main(int argc, char** argv) {
     double seconds = 0;
     std::string out_path, csv_path;
     uint32_t bitrate = 0, fps = 0, w = 0, h = 0;
+    uint8_t pad_slot = 0;  // 15 = latency-harness marker slot
     bool pad_test = false, nack = true, hdr_caps = false, toggle_via_request = false;
     double vsync_hz = 0;  // > 0: emulate a display latch at this rate and send VSYNC_REPORT (phase alignment test)
     std::deque<int32_t> margins;
@@ -167,6 +168,7 @@ int main(int argc, char** argv) {
         else if (a == "--fps") fps = uint32_t(std::stoul(next()));
         else if (a == "--size") sscanf(next().c_str(), "%ux%u", &w, &h);
         else if (a == "--pad-test") pad_test = true;
+        else if (a == "--pad-slot") pad_slot = uint8_t(std::stoi(next()));
         else if (a == "--no-nack") nack = false;
         else if (a == "--hdr") hdr_caps = true;
         else if (a == "--toggle-via-request") toggle_via_request = true;
@@ -367,7 +369,7 @@ int main(int argc, char** argv) {
             g.type = PadType::Xbox;
             g.buttons = (pad_n & 1) ? btn::A : 0;
             g.lx = int16_t((pad_n % 4) * 8000);
-            sess.send_gamepad(0, g);
+            sess.send_gamepad(pad_slot, g);
             ++pad_n;
             next_pad = now + std::chrono::milliseconds(250);
         }

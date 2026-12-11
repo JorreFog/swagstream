@@ -134,6 +134,8 @@ private:
     int32_t last_margin_us_ = 0;
     double phase_shift_total_us_ = 0;
     bool phase_warned_ = false;
+    bool marker_on_ = false;
+    uint64_t markers_ = 0;  // harness: pad slot 15 A presses seen
     uint64_t created_ = 0;
 };
 
