@@ -183,3 +183,17 @@ The earlier 50 s runs at ~20-30 Mbit/s did not hit it; these ran at ~61 Mbit/s w
 - client: REQUEST_CONFIG -> STREAM_CONFIG in 10-15 ms; decoder re-created and `session up` 69-75 ms after the request
   (was 224/246 ms of host restart before).
 - The remaining ~60 ms is the client tearing down and re-creating the decoder.
+
+
+**Rerun on main @ b024bb1 (CC gap-recovery fix), 2026-12-11 20:45, 60 s SDR test pattern** (data
+`docs/results/data/android-app/cc2/`): 194/194 harness samples, **input -> photon p50 28.84 / p95 35.73 ms**,
+capture -> photon p50 20.11 / p95 24.48 ms, 6949 of 7408 frames shown. Host rate target steady at 120-125 Mbit/s
+(content needs ~61), capacity ~275, 0 loss. No presentation stall this time (no large arrival gap in this run), so
+the stall bug above is still open, just not triggered.
+
+**Live display volume (HDR blocker 1 plumbing):** `DisplayVolume.Watcher` (brightness ContentObserver, 250 ms
+debounce) -> `DisplayVolume.effective()` -> `sessionSetDisplayVolume` -> `ClientSession::update_caps`. Verified with
+the test-only linear model (`--ez volume_test true`), brightness 200 / 80 / 127 via adb mid-stream:
+client `CLIENT_CAPS update: display volume 329/164/0.323`, `131/65/0.323`, `209/104/0.323` nits; host logged the
+same three caps (`panel 329/164/0.323 ... -> colour HDR10` etc.) without a reconnect. The real model is
+android-video's: `effective()` returns the static caps (no change) until they define it.
