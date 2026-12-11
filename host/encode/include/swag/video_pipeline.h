@@ -71,10 +71,13 @@ using SliceCallback = std::function<void(const EncodedSlice&)>;
 
 struct VideoStats {
     uint64_t frames_encoded = 0, frames_dropped = 0, keyframes = 0, recoveries = 0;
+    uint64_t implicit_fence_waits = 0;  // captured fb still had an unsignalled write fence (GPU waited on it)
+    uint64_t import_misses = 0, import_hits = 0;
     double fps = 0;
     // per-stage ms over the last ~2 s: p50 / p99
     double detect_to_acquire_p50 = 0, detect_to_acquire_p99 = 0;
-    double csc_p50 = 0, csc_p99 = 0;
+    double csc_p50 = 0, csc_p99 = 0;          // fds -> CSC done (CPU wall: import lookup, submit, fence)
+    double csc_gpu_p50 = 0, csc_gpu_p99 = 0;  // GPU timestamp delta of the compute pass alone
     double encode_p50 = 0, encode_p99 = 0;
     double total_p50 = 0, total_p99 = 0;  // detect -> encode done
     std::string describe;                 // capture path, GPU queue, encoder caps

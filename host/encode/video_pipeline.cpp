@@ -31,7 +31,7 @@ double pct(std::vector<double> v, double p) {
 
 struct StageSample {
     int64_t t;  // encode done time
-    double acq, csc, enc, total;
+    double acq, csc, enc, total, csc_gpu;
 };
 
 class PipelineImpl final : public VideoPipeline {
@@ -58,7 +58,7 @@ public:
 
     // stats (guarded by mu)
     std::deque<StageSample> samples;
-    uint64_t frames = 0, dropped = 0, keyframes = 0, recoveries = 0;
+    uint64_t frames = 0, dropped = 0, keyframes = 0, recoveries = 0, fence_waits = 0;
     std::string desc;
 
     // encoder-thread state
@@ -156,9 +156,13 @@ public:
         s.frames_dropped = dropped;
         s.keyframes = keyframes;
         s.recoveries = recoveries;
+        s.implicit_fence_waits = fence_waits;
+        s.import_misses = importer ? importer->misses : 0;
+        s.import_hits = importer ? importer->hits : 0;
         s.describe = desc;
-        std::vector<double> a, c, e, t;
+        std::vector<double> a, c, e, t, g;
         for (auto& x : samples) {
+            g.push_back(x.csc_gpu);
             a.push_back(x.acq);
             c.push_back(x.csc);
             e.push_back(x.enc);
@@ -170,6 +174,8 @@ public:
         s.detect_to_acquire_p99 = pct(a, 0.99);
         s.csc_p50 = pct(c, 0.5);
         s.csc_p99 = pct(c, 0.99);
+        s.csc_gpu_p50 = pct(g, 0.5);
+        s.csc_gpu_p99 = pct(g, 0.99);
         s.encode_p50 = pct(e, 0.5);
         s.encode_p99 = pct(e, 0.99);
         s.total_p50 = pct(t, 0.5);
@@ -317,10 +323,11 @@ public:
             std::lock_guard<std::mutex> l(mu);
             frames++;
             if (er.keyframe) keyframes++;
+            if (ct.fence_pending) fence_waits++;
             samples.push_back({times.encode_done_ns, (times.acquire_ns - detect_ns) / 1e6,
                                (csc_done - times.acquire_ns) / 1e6,
                                (times.encode_done_ns - times.encode_start_ns) / 1e6,
-                               (times.encode_done_ns - detect_ns) / 1e6});
+                               (times.encode_done_ns - detect_ns) / 1e6, ct.gpu_ms});
             while (samples.size() > 1 && samples.back().t - samples.front().t > 2000000000ll) samples.pop_front();
         }
         need_idr = false;

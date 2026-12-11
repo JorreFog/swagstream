@@ -203,6 +203,10 @@ int main(int argc, char** argv) {
            rows.size(), secs, rows.size() / secs, keys, (unsigned long long)st.frames_dropped,
            (unsigned long long)st.recoveries, rows.empty() ? 0.0 : total_bytes / 1024.0 / rows.size(),
            total_bytes * 8 / 1e6 / secs);
+    printf("  implicit-fence waits %llu, dma-buf imports %llu (cache hits %llu)\n",
+           (unsigned long long)st.implicit_fence_waits, (unsigned long long)st.import_misses,
+           (unsigned long long)st.import_hits);
+    printf("  CSC GPU time (last 2 s): p50 %.3f  p99 %.3f ms\n", st.csc_gpu_p50, st.csc_gpu_p99);
     pr("detect -> fds (acquire)", acq);
     pr("fds -> CSC done", csc);
     pr("encode (call -> locked)", enc);
