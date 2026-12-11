@@ -37,3 +37,14 @@ Artemis Handheld settings (`shared_prefs/com.limelight.handhelddebug_preferences
   The first press creates the host pad, so every run starts with 2 warm-up presses that are not counted.
 - The marker app now renders at 1000 fps. The fix: 5 swapchain images; with 3, KWin's direct scan-out held two and
   MAILBOX fell to ~135 fps, 4.4 ms event→present.
+
+## Swagstream pilot with the probe (21:36, 40 presses; WIP, stopped by owner order)
+
+`cmp-run.sh swag` (current main, CC + phase on, KMS plug, HEVC 10-bit 1080p120):
+- 80 of 80 press/release events matched;
+- inject → probe p50 **28.05 ms** (95 % CI 26.67–28.67), p90 33.22, p99/max 80.21;
+- host marker evdev → present p50 0.66 ms.
+- android-app's calibration: probe timestamp = SF present − 5.5 ms (sd 0.7). So inject → SF present ≈ 33.6 ms p50.
+
+The baseline series (2× swag, 2× swagfixed at 155.5 Mbit/s) was aborted on the owner's STOP order. Its data is
+incomplete and not used. No Vibepollo run has been made (blocked, see above).

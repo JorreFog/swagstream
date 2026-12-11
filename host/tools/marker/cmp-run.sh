@@ -45,8 +45,6 @@ case $stack in
   *) echo "unknown stack $stack"; exit 2 ;;
 esac
 secs=$(( n * 45 / 100 + 40 ))
-$build/host/swag-marker --seconds $(( secs + 10 )) --csv $out/marker.csv > $out/marker.log 2>&1 & mp=$!
-sleep 1
 a shell input keyevent KEYCODE_WAKEUP; sleep 1.5; a shell wm dismiss-keyguard; sleep 1
 a shell am start -n com.swagstream.probe/.ProbeActivity --ei secs $secs --es region 0.30,0.30,0.70,0.70 --es out probe.csv >/dev/null
 sleep 2
@@ -57,7 +55,14 @@ else
   a shell am start -n com.swagstream.client.debug/com.swagstream.client.stream.StreamActivity --es address $ip --es hdr off >/dev/null
 fi
 log "$stack: client started, waiting for the stream"
-sleep 12
+# The plug may be off (the Vibepollo display script turns it off after its streams); both hosts switch it on at
+# session start, so the marker starts once it is enabled.
+for i in {1..40}; do
+  kscreen-doctor -j 2>/dev/null | python3 -I -c 'import json,sys; o=[x for x in json.load(sys.stdin)["outputs"] if x["name"]=="HDMI-A-1"]; sys.exit(0 if o and o[0]["enabled"] else 1)' && break
+  sleep 0.5
+done
+$build/host/swag-marker --seconds $(( secs + 10 )) --csv $out/marker.csv > $out/marker.log 2>&1 & mp=$!
+sleep 6
 a shell $inj --count 2 --period-ms 500 --hold-ms 150 > $out/warmup.csv   # first press creates the host pad
 sleep 1
 log "$stack: injecting $n presses"

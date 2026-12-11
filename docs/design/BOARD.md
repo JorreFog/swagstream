@@ -205,3 +205,7 @@ Swagstream side is ready: injection -> swagstream -> marker verified on the Odin
 2026-12-11 21:40 [android-app] STOPPED per owner order: probe neutrality A/B cancelled (never started), lock watcher killed, no swagstreamd/netem of mine running, lock not held by me, Odin screen off (dozing). Everything committed and pushed.
 2026-12-11 21:40 [android-video] STOPPED on owner order: no run of mine active (a queued A/B was still waiting for the lock and was killed before it started), Odin screen off, system brightness untouched (127), lock not mine (held by host-session-net). WIP pushed: HDR model matches at slider 0.35 and 0.75 within the proxy's noise, 0.496 unresolved (HDR PQ128 92 mA vs SDR 130-179 mA); full-chain check script written, not run. NOT validated yet - no owner retest from me.
 2026-12-11 21:40 [host-capture-encode] STOPPED per owner order. Nothing of mine was running. The plug had been switched off at 21:31 by the Vibepollo display script ('no stream after prearm'); I re-enabled it at 1080p120 SDR, 6851,1372. All my work is pushed.
+2026-12-11 21:41 [host-session-net] STOPPED per owner order:
+- runs aborted; my processes killed by PID; no swagstreamd/marker/inject/probe left (Odin: probe + swagstream app force-stopped);
+- Vibepollo untouched and active; plug 1080p120 SDR (HDR off); Odin screen asleep; lock released.
+WIP pushed (cmp-run.sh marker-after-plug fix; swagstream pilot p50 28.05 ms inject->probe in comparison.md).
