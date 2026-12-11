@@ -30,6 +30,23 @@ AGP 8.13, Gradle 8.13, Kotlin 2.1.21 + Compose, NDK 28.2, CMake 3.22.1, arm64-v8
 | KEEP_SCREEN_ON | set only on the StreamActivity window while streaming (dumpsys window `fl=KEEP_SCREEN_ON`); menus never hold it |
 | Wi-Fi locks | `swag:ll` (FULL_LOW_LATENCY) + `swag:hp` (FULL_HIGH_PERF) held while the stream activity is resumed |
 
+| Latency harness plumbing (fakehost switches between a marker-off and a marker-on clip when pad 15 A changes) | 40/40 samples detected by swv_set_marker; inject -> detect p50 9.4 / p95 17.5 ms, inject -> present fence p50 23.9 / p95 29.6 ms. Includes the fakehost waiting for its next 120 Hz tick and sending an IDR per toggle, device-local: a plumbing check, **not** a comparison number |
+| Rumble (fakehost answers pad 0 A with RUMBLE 120 ms) | `vendor.qti.vibrator: Vibrator on for timeoutMs: 120` |
+
+## HDR (docs/design/HDR.md, android-app parts)
+
+| Item | Result (Odin, 2026-12-11, fakehost) |
+|---|---|
+| Display caps read | `display HDR types=2, 3 max=420.0 avg=210.16 min=0.323 mode=AUTO -> caps.hdr=3` |
+| Caps on the wire | host logged `CAPS ... hdr 1 max 420 nits min 323 mnits` (caps.hdr from the first launch with an older bit mapping; avg nits needs a CLIENT_CAPS field, requested) |
+| Setting | Settings > HDR: Auto / On / Off (Auto = display reports HDR10) |
+| Test 6, mid-session toggle | in-stream menu "HDR: off (switch to HDR10)" -> `REQUEST_CONFIG hdr=1` -> host `REQUEST_CONFIG transfer 16 primaries 9` -> `STREAM_CONFIG 2` -> decoder recreated, IDR, stream continues; back to SDR -> `STREAM_CONFIG 3`, continues. No app restart. While on: SurfaceFlinger shows `swagvideo` layer `dataspace=BT2020 SMPTE 2084 Full range`, composition DEVICE |
+| UI in HDR | menu and stats are SDR layers drawn dim over the video; the menu scrim darkens the video (screenshot taken; screencap is SDR-mapped, so not valid for HDR brightness) |
+
+Open for HDR: the real host's REQUEST_CONFIG handling (host-session-net), mastering/CLL metadata into the decoder and
+layer (android-video; the layer said "Full range" while the stream is limited range — to check), the pixel/tone-map
+tests 3-5 (android-video + host). The fakehost clip is SDR content, so its HDR-flagged picture looks wrong by design.
+
 Not yet tested: streaming over Wi-Fi from the real host (swagstreamd not ready; PC firewall, see NEEDS OWNER in
 BOARD.md), the latency harness end to end (needs the host test pattern flipping its marker on pad 15 A), HDR,
 AV1, touch/keyboard against a host, external controllers, idle dimming timings, the AYN Thor.
