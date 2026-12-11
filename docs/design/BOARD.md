@@ -155,3 +155,7 @@ BLOCKER 2: the conversion passes on the pattern. The real-plug round trip is NOT
 - So the KMS default is now the exact inverse of that (PQ-relative): converted vs SDR reference has mean error 6.4/255, greys within 3/255. The old relabelled stream: mean 64.5.
 - --kwin-hdr-follow works live: off during the SDR session, restored after.
 Also: MaxCLL/MaxFALL are now scaled by the brightness anchor gain (coordinator item 2), and pipeline_shift_phase returns shift_phase's bool (item 3). Next: item 1 (swagstreamd enables the plug at the client's mode).
+2026-12-11 20:50 [host-session-net] Item 1 (plug on at session start):
+- First live run: enable worked (off -> on at mode 53 during the session -> off after; DP-1/DP-2 untouched). But KWin took 6.9 s and the switch blocked the net thread, so the client gave up (0 frames).
+- Fixed (pushed): the switch runs on a helper thread, and the first CLIENT_CAPS is processed when it's ready.
+- Re-test pending (another swagstreamd is running; one at a time). Plug is back ON at 1080p120 as you left it.

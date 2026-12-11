@@ -56,6 +56,7 @@ Session::Session(const ServerOptions& o, LinuxUdp& sock, const SessionKeys& keys
 }
 
 Session::~Session() {
+    if (plug_thr_.joinable()) plug_thr_.join();
     stop_stream();
     kwin_follow(-1);
     plug_restore();
@@ -347,7 +348,18 @@ void Session::plug_restore() {
 void Session::on_caps(const ClientCaps& c) {
     bool first = !have_caps_;
     int want_color = desired_color(c);
-    if (first) plug_prepare(c);
+    if (first && o_.plug_enable && o_.source == SourceKind::Kms && !o_.connector.empty() && plug_state_ != 3) {
+        std::lock_guard<std::mutex> lk(plug_mu_);
+        plug_caps_ = c;  // newest caps win; processed when the plug is ready
+        if (plug_state_ == 0) {
+            plug_state_ = 1;
+            plug_thr_ = std::thread([this, c] {
+                plug_prepare(c);
+                plug_state_ = 2;
+            });
+        }
+        return;
+    }
     kwin_follow(want_color);
     bool volume_changed = c.panel_max_nits != caps_.panel_max_nits || c.panel_max_avg_nits != caps_.panel_max_avg_nits ||
                           c.panel_min_millinits != caps_.panel_min_millinits;
@@ -860,6 +872,16 @@ void Session::apply_luminance(uint64_t now) {
 }
 
 void Session::tick(uint64_t now) {
+    if (plug_state_ == 2) {  // plug ready: run the deferred first CLIENT_CAPS
+        plug_thr_.join();
+        plug_state_ = 3;
+        ClientCaps c;
+        {
+            std::lock_guard<std::mutex> lk(plug_mu_);
+            c = plug_caps_;
+        }
+        on_caps(c);
+    }
     apply_luminance(now);
     std::vector<std::vector<uint8_t>> pkts;
     {

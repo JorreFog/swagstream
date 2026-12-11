@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <string>
 
 #include "../audio/audio_capture.h"
@@ -66,6 +67,12 @@ private:
     void plug_prepare(const ClientCaps& c);
     void plug_restore();
     bool plug_changed_ = false, plug_was_enabled_ = true;
+    // The plug switch takes seconds (KWin modeset): it runs on its own thread and the first CLIENT_CAPS is
+    // processed from tick() when it is done, so the control channel keeps being served meanwhile.
+    std::thread plug_thr_;
+    std::atomic<int> plug_state_{0};  // 0 not started, 1 running, 2 done (caps pending), 3 finished
+    std::mutex plug_mu_;
+    ClientCaps plug_caps_;
     std::string plug_prev_mode_, plug_mode_;
     void on_display_luminance(const DisplayLuminance& d);
     void apply_luminance(uint64_t now);
