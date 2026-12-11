@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: MIT
+#include "swag/video_pipeline.h"
+
+#include <pthread.h>
+#include <sched.h>
+#include <time.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "nvenc_encoder.h"
+#include "swag/capture/kms_capture.h"
+#include "swag/gpu/gpu.h"
+
+namespace swag {
+
+namespace {
+using capture::mono_ns;
+
+double pct(std::vector<double> v, double p) {
+    if (v.empty()) return 0;
+    std::sort(v.begin(), v.end());
+    size_t i = std::min(v.size() - 1, size_t(p * double(v.size() - 1) + 0.5));
+    return v[i];
+}
+
+struct StageSample {
+    int64_t t;  // encode done time
+    double acq, csc, enc, total;
+};
+
+class PipelineImpl final : public VideoPipeline {
+public:
+    VideoConfig cfg;
+    std::unique_ptr<gpu::GpuContext> gpu;
+    std::unique_ptr<gpu::FrameImporter> importer;
+    std::unique_ptr<gpu::CscPass> csc;
+    std::unique_ptr<encode::NvencEncoder> enc;
+    std::unique_ptr<capture::KmsCapture> kms;
+    std::unique_ptr<gpu::TestPattern> pattern;
+
+    std::thread th;
+    std::atomic<bool> running{false};
+    SliceCallback cb;
+
+    // control (guarded by mu)
+    mutable std::mutex mu;
+    uint64_t newest_acked = 0;
+    uint64_t lost_first = 0, lost_last = 0;  // pending loss report (0 = none)
+    bool want_idr = false;
+    uint32_t want_bitrate = 0;
+    std::atomic<bool> marker{false};
+
+    // stats (guarded by mu)
+    std::deque<StageSample> samples;
+    uint64_t frames = 0, dropped = 0, keyframes = 0, recoveries = 0;
+    std::string desc;
+
+    // encoder-thread state
+    uint64_t next_frame_id = 1;
+    int surface = 0;
+    bool need_idr = true;
+
+    ~PipelineImpl() override { stop(); }
+
+    bool init(std::string* err) {
+        gpu = gpu::GpuContext::create(err, true);
+        if (!gpu) return false;
+        importer = std::make_unique<gpu::FrameImporter>(*gpu, 8);
+        csc = gpu::CscPass::create(*gpu, cfg.width, cfg.height,
+                                   cfg.ten_bit && cfg.codec != VideoCodec::H264 ? gpu::YuvFormat::P010
+                                                                               : gpu::YuvFormat::NV12,
+                                   3, err);
+        if (!csc) return false;
+        std::vector<gpu::EncoderSurface> surfs;
+        for (int i = 0; i < csc->num_surfaces(); i++) surfs.push_back(csc->surface(i));
+        encode::NvencConfig ec;
+        ec.codec = cfg.codec;
+        ec.width = cfg.width;
+        ec.height = cfg.height;
+        ec.fps = cfg.fps;
+        ec.ten_bit = cfg.ten_bit;
+        ec.bitrate_kbps = cfg.bitrate_kbps;
+        ec.vbv_frames = cfg.vbv_frames;
+        ec.preset = cfg.preset;
+        ec.split_mode = cfg.split_mode;
+        ec.slices = cfg.slices;
+        ec.subframe = cfg.subframe_readback;
+        ec.spatial_aq = cfg.spatial_aq;
+        ec.use_ltr = cfg.ref_policy == RefPolicy::AckedOnly;
+        if (ec.use_ltr) {
+            ec.ltr_frames = 4;  // LTR slots in rotation; DPB must hold them plus short-term refs
+            ec.dpb_frames = 6;
+        }
+        enc = encode::NvencEncoder::create(*gpu, ec, surfs, err);
+        if (!enc) return false;
+        if (cfg.source == VideoSource::Kms) {
+            capture::KmsCaptureOptions ko;
+            ko.connector = cfg.connector;
+            kms = capture::KmsCapture::open(ko, err);
+            if (!kms) return false;
+        } else {
+            pattern = gpu::TestPattern::create(*gpu, cfg.width, cfg.height, cfg.ten_bit, 3, err);
+            if (!pattern) return false;
+        }
+        desc = "source=" + (kms ? "kms " + kms->describe() : std::string("test-pattern dma-buf")) + " | gpu=" +
+               gpu->device_name + " queue=" + (gpu->async_compute ? "async-compute" : "compute") + "/" +
+               gpu->queue_priority + " | enc=" + enc->describe() + " | " + enc->caps().describe();
+        return true;
+    }
+
+    bool start(SliceCallback c, std::string* err) override {
+        if (running) {
+            *err = "already running";
+            return false;
+        }
+        cb = std::move(c);
+        running = true;
+        th = std::thread([this] { run(); });
+        return true;
+    }
+
+    void stop() override {
+        running = false;
+        if (th.joinable()) th.join();
+    }
+
+    void ack_frame(uint64_t id) override {
+        std::lock_guard<std::mutex> l(mu);
+        newest_acked = std::max(newest_acked, id);
+    }
+    void lost_frames(uint64_t first, uint64_t last) override {
+        std::lock_guard<std::mutex> l(mu);
+        if (!lost_first || first < lost_first) lost_first = first;
+        lost_last = std::max(lost_last, last);
+    }
+    void request_keyframe() override {
+        std::lock_guard<std::mutex> l(mu);
+        want_idr = true;
+    }
+    void set_bitrate(uint32_t kbps) override {
+        std::lock_guard<std::mutex> l(mu);
+        want_bitrate = kbps;
+    }
+    void set_marker(bool on) override { marker = on; }
+
+    VideoStats stats() const override {
+        std::lock_guard<std::mutex> l(mu);
+        VideoStats s;
+        s.frames_encoded = frames;
+        s.frames_dropped = dropped;
+        s.keyframes = keyframes;
+        s.recoveries = recoveries;
+        s.describe = desc;
+        std::vector<double> a, c, e, t;
+        for (auto& x : samples) {
+            a.push_back(x.acq);
+            c.push_back(x.csc);
+            e.push_back(x.enc);
+            t.push_back(x.total);
+        }
+        if (samples.size() > 1)
+            s.fps = double(samples.size() - 1) * 1e9 / double(samples.back().t - samples.front().t);
+        s.detect_to_acquire_p50 = pct(a, 0.5);
+        s.detect_to_acquire_p99 = pct(a, 0.99);
+        s.csc_p50 = pct(c, 0.5);
+        s.csc_p99 = pct(c, 0.99);
+        s.encode_p50 = pct(e, 0.5);
+        s.encode_p99 = pct(e, 0.99);
+        s.total_p50 = pct(t, 0.5);
+        s.total_p99 = pct(t, 0.99);
+        return s;
+    }
+
+    // Returns false on a fatal error.
+    bool encode_frame(capture::FrameDesc& f, int64_t detect_ns) {
+        std::string err;
+        gpu::ImportedImage* im = importer->get(f, &err);
+        if (!im) {
+            fprintf(stderr, "swag video: import: %s\n", err.c_str());
+            std::lock_guard<std::mutex> l(mu);
+            dropped++;
+            return true;
+        }
+        gpu::CscOptions co;
+        gpu::CscTiming ct;
+        if (!csc->convert(*im, surface, co, &ct, &err)) {
+            fprintf(stderr, "swag video: csc: %s\n", err.c_str());
+            return false;
+        }
+        int64_t csc_done = mono_ns();
+
+        // Apply control requests.
+        encode::EncodeRequest rq;
+        rq.surface = surface;
+        rq.frame_id = next_frame_id;
+        uint64_t ref = next_frame_id - 1;
+        {
+            std::lock_guard<std::mutex> l(mu);
+            if (want_bitrate) {
+                if (!enc->set_bitrate(want_bitrate, &err)) fprintf(stderr, "swag video: %s\n", err.c_str());
+                want_bitrate = 0;
+            }
+            if (want_idr) {
+                need_idr = true;
+                want_idr = false;
+            }
+            const int window = enc->config().dpb_frames;
+            if (lost_first && !need_idr) {
+                // Newest frame the client can have: acked and older than the first lost one.
+                // Optimistic: everything before the loss is assumed received. AckedOnly: newest acked before it.
+                uint64_t good = cfg.ref_policy == RefPolicy::AckedOnly ? std::min(newest_acked, lost_first - 1)
+                                                                        : lost_first - 1;
+                if (good == 0 || int64_t(next_frame_id - 1 - good) >= window) {
+                    need_idr = true;  // reference left the DPB window
+                } else {
+                    // Invalidate everything from the first lost frame on: removes them from the reference
+                    // set (and the HEVC RPS, so decoders don't see refs they never got).
+                    for (uint64_t id = lost_first; id < next_frame_id; id++) enc->invalidate(id, &err);
+                    ref = good;
+                    recoveries++;
+                }
+                lost_first = lost_last = 0;
+                if (cfg.ref_policy == RefPolicy::AckedOnly) newest_acked = std::min(newest_acked, good);
+            }
+            if (cfg.ref_policy == RefPolicy::AckedOnly && !need_idr) {
+                // Predict only from the newest acked frame, if it is still in an LTR slot.
+                const int nltr = enc->config().ltr_frames;
+                uint64_t a = newest_acked;
+                if (a == 0 || int64_t(next_frame_id - a) > nltr) {  // slot of a not yet overwritten
+                    need_idr = true;
+                } else {
+                    rq.ltr_use_bitmap = 1u << (a % uint64_t(nltr));
+                    ref = a;
+                }
+            }
+            if (cfg.ref_policy == RefPolicy::AckedOnly)
+                rq.ltr_mark_slot = int(next_frame_id % uint64_t(std::max(1, enc->config().ltr_frames)));
+        }
+        rq.force_idr = need_idr;
+        if (need_idr) rq.ltr_use_bitmap = 0;
+
+        FrameTimes times;
+        times.detect_ns = detect_ns;
+        times.acquire_ns = f.acquire_ns ? f.acquire_ns : detect_ns;
+        times.csc_done_ns = csc_done;
+        times.encode_start_ns = mono_ns();
+        const uint64_t fid = next_frame_id;
+        uint32_t slice_counter = 0;
+        encode::SubframeSink sink;
+        if (cfg.subframe_readback) {
+            sink = [&](const uint8_t* d, size_t n, uint32_t s0, uint32_t s1, bool done) {
+                EncodedSlice es;
+                es.frame_id = fid;
+                es.slice_index = slice_counter++;
+                es.slice_count = done ? slice_counter : 0;
+                es.last_in_frame = done;
+                es.keyframe = rq.force_idr;
+                es.ref_frame_id = rq.force_idr ? 0 : ref;
+                es.data = d;
+                es.size = n;
+                es.times = times;
+                es.times.encode_done_ns = mono_ns();
+                es.source_frame_number = f.frame_number;
+                (void)s0;
+                (void)s1;
+                if (cb) cb(es);
+            };
+        }
+        encode::EncodeResult er;
+        if (!enc->encode(rq, er, sink, &err)) {
+            fprintf(stderr, "swag video: encode: %s\n", err.c_str());
+            return false;
+        }
+        times.encode_done_ns = mono_ns();
+        if (!cfg.subframe_readback && cb) {
+            // One callback per slice (offsets reported) or per frame.
+            size_t ns = er.slice_offsets.size();
+            if (ns <= 1) {
+                EncodedSlice es;
+                es.frame_id = fid;
+                es.slice_count = 1;
+                es.last_in_frame = true;
+                es.keyframe = er.keyframe;
+                es.ref_frame_id = er.keyframe ? 0 : ref;
+                es.data = er.bitstream.data();
+                es.size = er.bitstream.size();
+                es.times = times;
+                es.source_frame_number = f.frame_number;
+                cb(es);
+            } else {
+                for (size_t i = 0; i < ns; i++) {
+                    size_t b = er.slice_offsets[i];
+                    size_t e = i + 1 < ns ? er.slice_offsets[i + 1] : er.bitstream.size();
+                    if (i == 0) b = 0;  // include parameter sets / AUD before slice 0
+                    EncodedSlice es;
+                    es.frame_id = fid;
+                    es.slice_index = uint32_t(i);
+                    es.slice_count = uint32_t(ns);
+                    es.last_in_frame = i + 1 == ns;
+                    es.keyframe = er.keyframe;
+                    es.ref_frame_id = er.keyframe ? 0 : ref;
+                    es.data = er.bitstream.data() + b;
+                    es.size = e - b;
+                    es.times = times;
+                    es.source_frame_number = f.frame_number;
+                    cb(es);
+                }
+            }
+        }
+        {
+            std::lock_guard<std::mutex> l(mu);
+            frames++;
+            if (er.keyframe) keyframes++;
+            samples.push_back({times.encode_done_ns, (times.acquire_ns - detect_ns) / 1e6,
+                               (csc_done - times.acquire_ns) / 1e6,
+                               (times.encode_done_ns - times.encode_start_ns) / 1e6,
+                               (times.encode_done_ns - detect_ns) / 1e6});
+            while (samples.size() > 1 && samples.back().t - samples.front().t > 2000000000ll) samples.pop_front();
+        }
+        need_idr = false;
+        next_frame_id++;
+        surface = (surface + 1) % csc->num_surfaces();
+        return true;
+    }
+
+    void run() {
+        pthread_setname_np(pthread_self(), "swag-video");
+        sched_param sp{};
+        sp.sched_priority = 10;
+        pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);  // best effort (needs rtkit/CAP_SYS_NICE)
+        const int64_t period = int64_t(1e9 / cfg.fps);
+        if (pattern) {
+            uint64_t n = 0;
+            int64_t next = mono_ns();
+            while (running) {
+                timespec ts{time_t(next / 1000000000ll), long(next % 1000000000ll)};
+                clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+                int64_t t0 = mono_ns();
+                capture::FrameDesc f;
+                std::string err;
+                if (!pattern->render(n, marker.load(), cfg.pattern_noise, f, &err)) {
+                    fprintf(stderr, "swag video: pattern: %s\n", err.c_str());
+                    break;
+                }
+                // The pattern render stands in for the game+compositor; the capture clock starts after it.
+                int64_t t_ready = mono_ns();
+                f.acquire_ns = t_ready;
+                (void)t0;
+                if (!encode_frame(f, t_ready)) break;
+                n++;
+                next += period;
+                if (next < mono_ns() - period) next = mono_ns();
+            }
+            running = false;
+            return;
+        }
+        // KMS: poll the plane's fb id; a change = a new composited frame. Credit limiter caps at cfg.fps.
+        int64_t last_fb = kms->poll_fb_id();
+        double credit = 1.0;
+        int64_t last_t = mono_ns();
+        while (running) {
+            int64_t detect = 0;
+            int64_t fb = kms->wait_fb_change(last_fb, cfg.poll_hz, 100000000ll, &detect);
+            if (fb < 0) {
+                fprintf(stderr, "swag video: kms poll error %lld\n", (long long)fb);
+                break;
+            }
+            if (fb == 0) continue;  // idle: nothing changed on screen
+            last_fb = fb;
+            credit = std::min(1.0, credit + double(detect - last_t) / double(period));
+            last_t = detect;
+            if (credit < 0.95) {
+                std::lock_guard<std::mutex> l(mu);
+                dropped++;
+                continue;
+            }
+            credit -= 1.0;
+            capture::FrameDesc f;
+            std::string err;
+            if (!kms->acquire(f, &err)) {
+                fprintf(stderr, "swag video: acquire: %s\n", err.c_str());
+                continue;
+            }
+            last_fb = f.fb_id;
+            if (!encode_frame(f, detect)) break;
+        }
+        running = false;
+    }
+};
+}  // namespace
+
+std::unique_ptr<VideoPipeline> VideoPipeline::create(const VideoConfig& cfg, std::string* err) {
+    auto p = std::make_unique<PipelineImpl>();
+    p->cfg = cfg;
+    if (!p->init(err)) return nullptr;
+    return p;
+}
+
+}  // namespace swag

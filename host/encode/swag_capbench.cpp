@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: MIT
+// swag-capbench: run the capture -> CSC -> NVENC pipeline standalone, print per-stage percentiles, write the
+// elementary stream (check with ffprobe), optional per-frame CSV and a simulated-loss reference-selection test.
+//
+//   swag-capbench [--source pattern|kms] [--seconds S | --frames N] [--codec hevc|av1|h264] [--8bit]
+//                 [--bitrate KBPS] [--preset 1..7] [--split MODE] [--slices N] [--subframe] [--noise X]
+//                 [--fps N] [--poll-hz HZ] [--connector NAME] [--ref optimistic|acked]
+//                 [--out FILE] [--csv FILE] [--loss FIRST:COUNT[:EVERY]] [--lossy-out FILE] [--aq]
+#include <signal.h>
+#include <time.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "swag/video_pipeline.h"
+
+namespace {
+std::atomic<bool> g_stop{false};
+void on_sig(int) { g_stop = true; }
+
+int64_t now_ns() {
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return int64_t(ts.tv_sec) * 1000000000ll + ts.tv_nsec;
+}
+
+struct Row {
+    uint64_t id, src_n;
+    double acq, csc, enc, total, first_slice;
+    size_t bytes;
+    bool key;
+    uint64_t ref;
+};
+
+void pr(const char* name, std::vector<double> v) {
+    if (v.empty()) return;
+    std::sort(v.begin(), v.end());
+    auto q = [&](double p) { return v[std::min(v.size() - 1, size_t(p * double(v.size() - 1) + 0.5))]; };
+    double sum = 0;
+    for (double x : v) sum += x;
+    printf("  %-26s mean %7.3f  p50 %7.3f  p90 %7.3f  p99 %7.3f  max %7.3f ms\n", name, sum / double(v.size()), q(0.5),
+           q(0.9), q(0.99), v.back());
+}
+
+void usage() {
+    fprintf(stderr,
+            "usage: swag-capbench [--source pattern|kms] [--seconds S|--frames N] [--codec hevc|av1|h264] [--8bit]\n"
+            "  [--bitrate KBPS] [--preset 1..7] [--split MODE] [--slices N] [--subframe] [--noise X] [--fps N]\n"
+            "  [--poll-hz HZ] [--connector NAME] [--ref optimistic|acked] [--out FILE] [--csv FILE]\n"
+            "  [--loss FIRST:COUNT[:EVERY]] [--lossy-out FILE] [--aq] [--vbv FRAMES] [--size WxH]\n");
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    swag::VideoConfig cfg;
+    cfg.source = swag::VideoSource::TestPattern;
+    double seconds = 5;
+    uint64_t max_frames = 0;
+    std::string out_path, csv_path, lossy_path;
+    uint64_t loss_first = 0, loss_count = 0, loss_every = 0;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        auto next = [&]() -> const char* {
+            if (i + 1 >= argc) {
+                usage();
+                exit(2);
+            }
+            return argv[++i];
+        };
+        if (a == "--source") cfg.source = std::string(next()) == "kms" ? swag::VideoSource::Kms : swag::VideoSource::TestPattern;
+        else if (a == "--seconds") seconds = atof(next());
+        else if (a == "--frames") max_frames = strtoull(next(), nullptr, 10);
+        else if (a == "--codec") {
+            std::string c = next();
+            cfg.codec = c == "av1" ? swag::VideoCodec::AV1 : c == "h264" ? swag::VideoCodec::H264 : swag::VideoCodec::HEVC;
+        } else if (a == "--8bit") cfg.ten_bit = false;
+        else if (a == "--bitrate") cfg.bitrate_kbps = uint32_t(atoi(next()));
+        else if (a == "--preset") cfg.preset = atoi(next());
+        else if (a == "--split") cfg.split_mode = atoi(next());
+        else if (a == "--slices") cfg.slices = atoi(next());
+        else if (a == "--subframe") cfg.subframe_readback = true;
+        else if (a == "--noise") cfg.pattern_noise = float(atof(next()));
+        else if (a == "--fps") cfg.fps = uint32_t(atoi(next()));
+        else if (a == "--poll-hz") cfg.poll_hz = atof(next());
+        else if (a == "--connector") cfg.connector = next();
+        else if (a == "--ref") cfg.ref_policy = std::string(next()) == "acked" ? swag::RefPolicy::AckedOnly : swag::RefPolicy::Optimistic;
+        else if (a == "--out") out_path = next();
+        else if (a == "--lossy-out") lossy_path = next();
+        else if (a == "--csv") csv_path = next();
+        else if (a == "--aq") cfg.spatial_aq = true;
+        else if (a == "--vbv") cfg.vbv_frames = float(atof(next()));
+        else if (a == "--size") {
+            if (sscanf(next(), "%ux%u", &cfg.width, &cfg.height) != 2) {
+                usage();
+                return 2;
+            }
+        } else if (a == "--loss") {
+            unsigned long long f = 0, c = 1, e = 0;
+            if (sscanf(next(), "%llu:%llu:%llu", &f, &c, &e) < 1) {
+                usage();
+                return 2;
+            }
+            loss_first = f;
+            loss_count = c;
+            loss_every = e;
+        } else {
+            usage();
+            return 2;
+        }
+    }
+    signal(SIGINT, on_sig);
+    signal(SIGTERM, on_sig);
+
+    std::string err;
+    auto vp = swag::VideoPipeline::create(cfg, &err);
+    if (!vp) {
+        fprintf(stderr, "create: %s\n", err.c_str());
+        return 1;
+    }
+    printf("%s\n", vp->stats().describe.c_str());
+
+    FILE* out = out_path.empty() ? nullptr : fopen(out_path.c_str(), "wb");
+    FILE* lossy = lossy_path.empty() ? nullptr : fopen(lossy_path.c_str(), "wb");
+    std::mutex mu;
+    std::vector<Row> rows;
+    std::vector<int64_t> slice_lat;  // detect -> each slice available (subframe)
+    uint64_t total_bytes = 0;
+    int64_t first_slice_t = 0;
+    std::atomic<uint64_t> done_frames{0};
+    swag::VideoPipeline* vpp = vp.get();
+
+    auto is_lost = [&](uint64_t id) {
+        if (!loss_first || id < loss_first) return false;
+        if (loss_every) {
+            uint64_t k = (id - loss_first) % loss_every;
+            return k < loss_count;
+        }
+        return id < loss_first + loss_count;
+    };
+
+    auto cb = [&](const swag::EncodedSlice& s) {
+        std::lock_guard<std::mutex> l(mu);
+        if (out) fwrite(s.data, 1, s.size, out);
+        bool lost = is_lost(s.frame_id);
+        if (lossy && !lost) fwrite(s.data, 1, s.size, lossy);
+        total_bytes += s.size;
+        int64_t now = now_ns();
+        if (s.slice_index == 0) first_slice_t = now;
+        if (cfg.subframe_readback) slice_lat.push_back(now - s.times.detect_ns);
+        if (!s.last_in_frame) return;
+        const auto& t = s.times;
+        Row r{s.frame_id, s.source_frame_number, (t.acquire_ns - t.detect_ns) / 1e6, (t.csc_done_ns - t.acquire_ns) / 1e6,
+              (t.encode_done_ns - t.encode_start_ns) / 1e6, (t.encode_done_ns - t.detect_ns) / 1e6,
+              (first_slice_t - t.encode_start_ns) / 1e6, 0, s.keyframe, s.ref_frame_id};
+        rows.push_back(r);
+        // Emulated client: ack every received frame; report a loss once the burst ends (one frame later).
+        if (!lost) vpp->ack_frame(s.frame_id);
+        if (lost && !is_lost(s.frame_id + 1)) {
+            uint64_t first = s.frame_id;
+            while (first > 1 && is_lost(first - 1)) first--;
+            vpp->lost_frames(first, s.frame_id);
+        }
+        done_frames++;
+    };
+    if (!vp->start(cb, &err)) {
+        fprintf(stderr, "start: %s\n", err.c_str());
+        return 1;
+    }
+    int64_t t0 = now_ns();
+    while (!g_stop) {
+        timespec ts{0, 20000000};
+        nanosleep(&ts, nullptr);
+        if (max_frames && done_frames >= max_frames) break;
+        if (!max_frames && now_ns() - t0 > int64_t(seconds * 1e9)) break;
+        if (!vp->stats().describe.empty() && done_frames == 0 && now_ns() - t0 > 3000000000ll) {
+            fprintf(stderr, "no frames after 3 s (static screen on the plug? nothing moving -> no commits)\n");
+        }
+    }
+    vp->stop();
+    double secs = (now_ns() - t0) / 1e9;
+    auto st = vp->stats();
+    if (out) fclose(out);
+    if (lossy) fclose(lossy);
+
+    std::vector<double> acq, csc, enc, tot, first;
+    size_t keys = 0;
+    for (auto& r : rows) {
+        if (r.id <= 2) continue;  // warm-up (first import, IDR)
+        acq.push_back(r.acq);
+        csc.push_back(r.csc);
+        enc.push_back(r.enc);
+        tot.push_back(r.total);
+        if (cfg.subframe_readback) first.push_back(r.first_slice);
+    }
+    for (auto& r : rows) keys += r.key;
+    printf("frames %zu in %.2f s (%.1f fps), keyframes %zu, dropped %llu, recoveries %llu, avg %.1f kB/frame = %.1f Mbit/s\n",
+           rows.size(), secs, rows.size() / secs, keys, (unsigned long long)st.frames_dropped,
+           (unsigned long long)st.recoveries, rows.empty() ? 0.0 : total_bytes / 1024.0 / rows.size(),
+           total_bytes * 8 / 1e6 / secs);
+    pr("detect -> fds (acquire)", acq);
+    pr("fds -> CSC done", csc);
+    pr("encode (call -> locked)", enc);
+    if (!first.empty()) pr("encode call -> 1st slice", first);
+    pr("detect -> encoded (total)", tot);
+    if (!csv_path.empty()) {
+        FILE* c = fopen(csv_path.c_str(), "w");
+        if (c) {
+            fprintf(c, "frame_id,source_frame,acquire_ms,csc_ms,encode_ms,total_ms,keyframe,ref\n");
+            for (auto& r : rows)
+                fprintf(c, "%llu,%llu,%.4f,%.4f,%.4f,%.4f,%d,%llu\n", (unsigned long long)r.id,
+                        (unsigned long long)r.src_n, r.acq, r.csc, r.enc, r.total, r.key ? 1 : 0,
+                        (unsigned long long)r.ref);
+            fclose(c);
+        }
+    }
+    return 0;
+}
