@@ -335,6 +335,28 @@ enabled, while a no-op enable took 114 ms. The first version ran the switch on t
 the session ran ("streaming to swag-recv", ended by "client said bye"), with 1 frame because the plug showed a static
 desktop. The session start is still ~7 s slower whenever the plug was off.
 
+## Static screens: start IDR, idle refresh, loss repair (KMS)
+
+Before: the KMS loop waited for the first fb *change*, so a still desktop gave the client nothing, or at most one frame.
+
+Now:
+- the current scan-out is encoded (IDR) at start;
+- while nothing changes for `idle_after_ms` (100), the current fb is re-encoded at `idle_refresh_fps` (default 5,
+  0 = off; capbench `--idle-refresh`);
+- a loss report or IDR request while idle triggers an immediate refresh (the loop wakes at least every 50 ms).
+
+Measured on the plug (still desktop, 5 s, HEVC 10-bit 1080p):
+
+| idle refresh | frames | refresh frames | bitrate | per refresh frame |
+|---|---|---|---|---|
+| 0 (old behaviour + start IDR) | 2 | 1 | 0.1 Mbit/s | – |
+| 5 fps | 26 (5.2 fps) | 25 | 0.6 Mbit/s | encode p50 0.75 ms, total 0.99 ms; P-frame ~9.9 kB (NVENC CBR refines the first IDR's quality) |
+
+Loss on a still screen (`--ref acked --loss 10:1`):
+- frame 11 is a refresh that references frame 9 (the last acked one); "recoveries 1";
+- the lossy stream (frame 10 removed) decodes all 20 frames without errors.
+The repair is sent at the next idle wake-up (≤ 50 ms by construction; the delay itself was not measured).
+
 ## Not done / next
 
 - Real Wi-Fi run Odin ↔ swagstreamd (firewall is now open for 9900-9909/udp): CC + FEC + pacing on the real link.

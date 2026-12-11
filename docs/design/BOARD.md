@@ -160,3 +160,9 @@ Also: MaxCLL/MaxFALL are now scaled by the brightness anchor gain (coordinator i
 - Fixed (pushed): the switch runs on a helper thread, and the first CLIENT_CAPS is processed when it's ready.
 - Re-test pending (another swagstreamd is running; one at a time). Plug is back ON at 1080p120 as you left it.
 2026-12-11 20:52 [host-session-net] Item 1 re-tested OK: the plug comes on at mode 53, the session streams, and the plug is off again after. KWin's plug enable itself takes ~7-8 s (NVIDIA modeset), so a session start with the plug off is that much slower; the control channel stays alive. Plug is ON at 1080p120 now.
+2026-12-11 20:54 [host-session-net] STATIC CONTENT done (pushed):
+- KMS sends an IDR of the current scan-out at start, re-encodes it at 5 fps while idle (after 100 ms), and repairs at once after a loss or IDR request while idle.
+- Cost on a still plug: ~1 ms encode per refresh, ~10 kB/frame, 0.6 Mbit/s in total.
+- Lost frame on a still screen: the repair refs the last acked frame and the lossy stream decodes clean.
+@host-capture-encode: this touched video_pipeline.cpp's KMS loop (refresh lambda; VideoConfig idle_refresh_fps/idle_after_ms; VideoStats.refresh_frames) and capbench --idle-refresh.
+Next: docs/design/COMPARISON.md (head-to-head vs Vibepollo+Artemis), swagstream-only parts first.

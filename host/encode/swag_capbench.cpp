@@ -55,7 +55,7 @@ void usage() {
             "  [--poll-hz HZ] [--connector NAME] [--ref optimistic|acked] [--out FILE] [--csv FILE]\n"
             "  [--loss FIRST:COUNT[:EVERY]] [--lossy-out FILE] [--aq] [--vbv FRAMES] [--size WxH] [--color auto|sdr|hdr] [--cursor]\n"
             "  [--display MAX[:AVG[:MIN[:SDRWHITE]]]] [--display-at FRAME] [--display-live-at FRAME] [--color-at FRAME:MODE] [--phase-at FRAME:US] [--content-max NITS] [--no-tonemap]\n"
-            "  [--pattern-hdr] [--sdr-white NITS] [--sdr-knee K] [--sdr-inverse auto|nits|pq]   (PQ pattern into an SDR stream: HDR->SDR test)\n");
+            "  [--idle-refresh FPS (KMS, 0 = off)] [--pattern-hdr] [--sdr-white NITS] [--sdr-knee K] [--sdr-inverse auto|nits|pq]   (PQ pattern into an SDR stream: HDR->SDR test)\n");
 }
 }  // namespace
 
@@ -90,6 +90,7 @@ int main(int argc, char** argv) {
             cfg.codec = c == "av1" ? swag::VideoCodec::AV1 : c == "h264" ? swag::VideoCodec::H264 : swag::VideoCodec::HEVC;
         } else if (a == "--8bit") cfg.ten_bit = false;
         else if (a == "--pattern-hdr") cfg.pattern_hdr = true;
+        else if (a == "--idle-refresh") cfg.idle_refresh_fps = std::stod(next());
         else if (a == "--sdr-white") cfg.sdr_white_nits = std::stof(next());
         else if (a == "--sdr-knee") cfg.sdr_knee = std::stof(next());
         else if (a == "--sdr-inverse") {
@@ -257,9 +258,10 @@ int main(int argc, char** argv) {
            rows.size(), secs, rows.size() / secs, keys, (unsigned long long)st.frames_dropped,
            (unsigned long long)st.recoveries, rows.empty() ? 0.0 : total_bytes / 1024.0 / rows.size(),
            total_bytes * 8 / 1e6 / secs);
-    printf("  implicit-fence waits %llu, dma-buf imports %llu (cache hits %llu), frames with cursor/overlay %llu\n",
+    printf("  implicit-fence waits %llu, dma-buf imports %llu (cache hits %llu), frames with cursor/overlay %llu, refresh frames %llu\n",
            (unsigned long long)st.implicit_fence_waits, (unsigned long long)st.import_misses,
-           (unsigned long long)st.import_hits, (unsigned long long)st.overlay_frames);
+           (unsigned long long)st.import_hits, (unsigned long long)st.overlay_frames,
+           (unsigned long long)st.refresh_frames);
     if (phase_at && detect_t.size() > phase_at + 12) {
         printf("  frame intervals around --phase-at %llu (ms):", (unsigned long long)phase_at);
         for (size_t i = phase_at - 2; i < phase_at + 12; i++) printf(" %.3f", (detect_t[i] - detect_t[i - 1]) / 1e6);

@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cmath>
 #include <deque>
+#include <limits>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -70,6 +71,7 @@ public:
     // stats (guarded by mu)
     std::deque<StageSample> samples;
     uint64_t frames = 0, dropped = 0, keyframes = 0, recoveries = 0, fence_waits = 0, overlay_frames = 0;
+    uint64_t refresh_frames = 0;
     std::string desc;
 
     // encoder-thread state
@@ -353,6 +355,7 @@ public:
         s.recoveries = recoveries;
         s.implicit_fence_waits = fence_waits;
         s.overlay_frames = overlay_frames;
+        s.refresh_frames = refresh_frames;
         s.phase_shift_ns = phase_applied.load();
         s.import_misses = importer ? importer->misses : 0;
         s.import_hits = importer ? importer->hits : 0;
@@ -640,14 +643,52 @@ public:
         double credit = 1.0;
         int64_t last_t = mono_ns();
         const bool limit = kms->mode().refresh_hz > double(cfg.fps) * 1.05;
+        const int64_t refresh_period =
+            cfg.idle_refresh_fps > 0 ? int64_t(1e9 / cfg.idle_refresh_fps) : std::numeric_limits<int64_t>::max();
+        const int64_t idle_after = int64_t(cfg.idle_after_ms) * 1000000;
+        int64_t last_encode = 0;
+        // Re-encode the current scan-out (unchanged fb): start of stream, idle refresh, loss repair.
+        auto refresh = [&](const char* why) -> bool {
+            capture::FrameDesc f;
+            std::string err;
+            if (!kms->acquire(f, &err)) {
+                fprintf(stderr, "swag video: refresh acquire (%s): %s\n", why, err.c_str());
+                return true;
+            }
+            last_fb = f.fb_id;
+            {
+                std::lock_guard<std::mutex> l(mu);
+                refresh_frames++;
+            }
+            int64_t now = mono_ns();
+            last_encode = now;
+            return encode_frame(f, now);
+        };
+        if (!refresh("start")) {  // the client gets the current picture at once, even on a still screen
+            running = false;
+            return;
+        }
         while (running) {
             int64_t detect = 0;
-            int64_t fb = kms->wait_fb_change(last_fb, cfg.poll_hz, 100000000ll, &detect);
+            // Wake at least every 50 ms when idle, so loss repair and the refresh timer are served.
+            const int64_t wake = idle_after > 0 ? std::min<int64_t>(idle_after, 50000000ll) : 50000000ll;
+            int64_t fb = kms->wait_fb_change(last_fb, cfg.poll_hz, wake, &detect);
             if (fb < 0) {
                 fprintf(stderr, "swag video: kms poll error %lld\n", (long long)fb);
                 break;
             }
-            if (fb == 0) continue;  // idle: nothing changed on screen
+            if (fb == 0) {  // idle: nothing changed on screen
+                bool repair;
+                {
+                    std::lock_guard<std::mutex> l(mu);
+                    repair = lost_first != 0 || want_idr;
+                }
+                int64_t now = mono_ns();
+                bool due = cfg.idle_refresh_fps > 0 && now - last_encode >= idle_after &&
+                           now - last_encode >= refresh_period;
+                if ((repair || due) && !refresh(repair ? "repair" : "idle")) break;
+                continue;
+            }
             last_fb = fb;
             // Credit limiter: steady state passes at most cfg.fps, but keeps up to half a frame of phase
             // so jittery commits (e.g. a late frame followed by an early one) are not dropped.
@@ -679,6 +720,7 @@ public:
                 continue;
             }
             last_fb = f.fb_id;
+            last_encode = mono_ns();
             if (!encode_frame(f, detect)) break;
         }
         running = false;

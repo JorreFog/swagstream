@@ -75,7 +75,12 @@ struct VideoConfig {
     // Test pattern only:
     float pattern_noise = 0.0f;            // 0..1 per-pixel noise amplitude (encoder load)
     bool pattern_cursor = false;
-    bool pattern_hdr = false;              // PQ layout whatever the stream colour (HDR -> SDR test); needs ten_bit           // composite a synthetic 64x64 cursor plane (overlay path test)
+    bool pattern_hdr = false;
+    // KMS static screens: the current scan-out is encoded at start (IDR) even if nothing changes, and re-encoded
+    // at idle_refresh_fps while nothing changes for idle_after_ms (0 = off). A loss report or IDR request while
+    // idle is answered at once with a refresh, so a lost frame never leaves a stale picture.
+    double idle_refresh_fps = 5.0;
+    int idle_after_ms = 100;              // PQ layout whatever the stream colour (HDR -> SDR test); needs ten_bit           // composite a synthetic 64x64 cursor plane (overlay path test)
 };
 
 struct FrameTimes {
@@ -108,6 +113,7 @@ struct VideoStats {
     uint64_t frames_encoded = 0, frames_dropped = 0, keyframes = 0, recoveries = 0;
     uint64_t implicit_fence_waits = 0;
     uint64_t overlay_frames = 0;  // frames with >= 1 cursor/overlay plane composited
+    uint64_t refresh_frames = 0;  // KMS: re-encodes of an unchanged scan-out (session start, idle refresh, loss repair)
     int64_t phase_shift_ns = 0;   // test pattern: total frame-clock shift applied by shift_phase()  // captured fb still had an unsignalled write fence (GPU waited on it)
     uint64_t import_misses = 0, import_hits = 0;
     double fps = 0;
