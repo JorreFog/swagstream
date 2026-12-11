@@ -147,19 +147,19 @@ JNIEXPORT jboolean JNICALL FN(sessionDumpCsv)(JNIEnv* env, jclass, jlong h, jstr
 JNIEXPORT void JNICALL FN(sendGamepad)(JNIEnv*, jclass, jlong h, jint idx, jint type, jint buttons, jint lx, jint ly,
                                        jint rx, jint ry, jint lt, jint rt, jlong t) {
     if (!h) return;
-    S(h)->input().gamepad(uint8_t(idx), uint8_t(type), uint32_t(buttons), int16_t(lx), int16_t(ly), int16_t(rx),
+    S(h)->gamepad(uint8_t(idx), uint8_t(type), uint32_t(buttons), int16_t(lx), int16_t(ly), int16_t(rx),
                           int16_t(ry), uint16_t(lt), uint16_t(rt), t);
 }
 
 JNIEXPORT void JNICALL FN(sendMouse)(JNIEnv*, jclass, jlong h, jint dx, jint dy, jint buttons, jint wv, jint wh,
                                      jboolean absValid, jint ax, jint ay, jlong t) {
     if (!h) return;
-    S(h)->input().mouse(dx, dy, uint32_t(buttons), wv, wh, absValid, uint16_t(ax), uint16_t(ay), t);
+    S(h)->mouse(dx, dy, uint32_t(buttons), wv, wh, absValid, uint16_t(ax), uint16_t(ay), t);
 }
 
 JNIEXPORT void JNICALL FN(sendKeyboard)(JNIEnv*, jclass, jlong h, jint code, jboolean down, jlong t) {
     if (!h) return;
-    S(h)->input().key(uint16_t(code), down, t);
+    S(h)->key(uint16_t(code), down, t);
 }
 
 JNIEXPORT void JNICALL FN(sendTouch)(JNIEnv* env, jclass, jlong h, jintArray contacts, jint count, jlong t) {
@@ -167,7 +167,7 @@ JNIEXPORT void JNICALL FN(sendTouch)(JNIEnv* env, jclass, jlong h, jintArray con
     jint buf[40]{};
     if (count > 10) count = 10;
     if (count > 0) env->GetIntArrayRegion(contacts, 0, count * 4, buf);
-    S(h)->input().touch(buf, count, t);
+    S(h)->touch(buf, count, t);
 }
 
 // ---------------- harness ----------------

@@ -91,7 +91,7 @@ bool Session::harness_start(int period_ms, int count) {
                 h_samples_.push_back(HarnessSample{++h_n_, 0, t0 / 1000, 0, 0, 0});
             }
             // slot 15 = the harness pad, so a real pad on slot 0 is untouched; the host probe app reads any pad's A
-            input_->gamepad(15, 1, a ? 1u : 0u, 0, 0, 0, 0, 0, 0, t0);
+            gamepad(15, 1, a ? 1u : 0u, 0, 0, 0, 0, 0, 0, t0);
         }
         h_run_ = false;
     });

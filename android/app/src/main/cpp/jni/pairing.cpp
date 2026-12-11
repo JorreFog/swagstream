@@ -1,14 +1,12 @@
 #include "pairing.h"
 
 #ifdef SWAG_HAVE_COMMON
-#include <unistd.h>
-
 #include <android/log.h>
 
 #include "input_sender.h"
 #include "swag/crypto.h"
 #include "swag/protocol.h"
-#include "udp.h"
+#include "swag/net.h"
 
 #define LOG_TAG "swagpair"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -38,12 +36,14 @@ std::vector<uint8_t> clear_packet(PacketType t, uint32_t seq, const std::vector<
 
 class PairingImpl final : public Pairing {
 public:
-    ~PairingImpl() override { if (fd_ >= 0) close(fd_); }
 
     bool begin(const std::string& addr, int port, const uint8_t cid[16], const std::string& name, std::string* err) {
         if (!crypto_init()) { *err = "libsodium init failed"; return false; }
-        fd_ = udp_connect(addr, port, dscp::kControl, 0, err);
-        if (fd_ < 0) return false;
+        if (!SockAddr::parse(addr, uint16_t(port), host_)) { *err = "bad address " + addr; return false; }
+        UdpOptions uo;
+        uo.dscp = dscp::kControl;
+        sock_ = make_posix_udp(uo, err);
+        if (!sock_) return false;
         Id16 id;
         std::copy(cid, cid + 16, id.begin());
         auto body = pair_client_start(st_, id, name);
@@ -90,10 +90,12 @@ private:
         int64_t next_send = 0;
         while (mono_ns() < end) {
             if (mono_ns() >= next_send) {
-                send(fd_, pkt.data(), pkt.size(), 0);
+                sock_->send_to(pkt.data(), pkt.size(), host_);
                 next_send = mono_ns() + 500'000'000;
             }
-            long n = udp_recv_timeout(fd_, buf, sizeof buf, 50);
+            SockAddr from;
+            long n = sock_->recv_from(buf, sizeof buf, from, 50);
+            if (n > 0 && from != host_) continue;
             if (n <= 0) continue;
             auto h = OuterHeader::decode(buf, size_t(n));
             if (!h) continue;
@@ -104,7 +106,8 @@ private:
         return {};
     }
 
-    int fd_ = -1;
+    std::unique_ptr<UdpSocket> sock_;
+    SockAddr host_;
     uint32_t seq_ = 0;
     PairingClientState st_;
     std::vector<uint8_t> chal_;

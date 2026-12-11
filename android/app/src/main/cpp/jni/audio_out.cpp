@@ -94,6 +94,11 @@ void AudioOut::on_packet(const uint8_t* p, size_t n) {
         lens[i] = l;
         off += l;
     }
+    on_frames(seq, frames, lens, std::min<int>(red + 1, 3));
+}
+
+void AudioOut::on_frames(uint32_t seq, const uint8_t* const* frames, const int* lens, int count) {
+    const int red = count - 1;
     std::lock_guard lk(mu_);
     ++st_.frames_rx;
     if (!have_seq_) { have_seq_ = true; next_seq_ = seq; }

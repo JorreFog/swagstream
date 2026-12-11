@@ -31,6 +31,8 @@ public:
 
     // A decrypted AUDIO payload (PROTOCOL.md §9), whole.
     void on_packet(const uint8_t* p, size_t n);
+    // frames[i] = Opus frame for seq - i (i = 0 newest; redundant copies after it)
+    void on_frames(uint32_t seq, const uint8_t* const* frames, const int* lens, int count);
 
     AudioStats stats();
 

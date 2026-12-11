@@ -55,14 +55,24 @@ public:
     int64_t ms_since_frame_change() const;
     bool dump_csv(const std::string& dir);
 
-    InputSender& input() { return *input_; }
+    // input entry points (PROTOCOL §8); default = local InputSender (offline), NetSession uses common/
+    virtual void gamepad(uint8_t index, uint8_t pad_type, uint32_t buttons, int16_t lx, int16_t ly, int16_t rx,
+                         int16_t ry, uint16_t lt, uint16_t rt, int64_t event_ns) {
+        input_->gamepad(index, pad_type, buttons, lx, ly, rx, ry, lt, rt, event_ns);
+    }
+    virtual void mouse(int32_t dx, int32_t dy, uint32_t buttons, int32_t wv, int32_t wh, bool abs_valid, uint16_t ax,
+                       uint16_t ay, int64_t event_ns) {
+        input_->mouse(dx, dy, buttons, wv, wh, abs_valid, ax, ay, event_ns);
+    }
+    virtual void key(uint16_t code, bool down, int64_t event_ns) { input_->key(code, down, event_ns); }
+    virtual void touch(const int32_t* c, int count, int64_t event_ns) { input_->touch(c, count, event_ns); }
 
     virtual bool harness_start(int period_ms, int count);
     void harness_stop();
 
 protected:
     Session();
-    virtual void send_input_payload(const uint8_t* p, size_t n) = 0;
+    virtual void send_input_payload(const uint8_t*, size_t) {}
     // extra per-session CSVs (frames, host timing) written next to harness.csv
     virtual bool dump_extra(const std::string&) { return true; }
     // called by the video path when the marker cell flips (frame_id, detect time, present time)
