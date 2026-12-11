@@ -104,14 +104,16 @@ typedef struct swv_stats {
 int swv_get_stats(swv_session *s, swv_stats *out);
 
 /* Phase information for the host's phase alignment (PROTOCOL VSYNC_REPORT), SC mode only.
- * margin = SurfaceFlinger latch time - our transaction apply time of a frame: how early the frame was ready
- * before the latch that took it (0..1 period; the host should aim for a small positive margin, ~1-1.5 ms).
- * With output fences + latch_unsignaled the deadline is the transaction apply, not decode completion. */
+ * margin = SurfaceFlinger latch time - decode-complete time (decoder output fence signal) of a frame.
+ * Measured on the Odin (Android 13): SF never latched a frame whose fence had not signalled (max observed
+ * decoded-latch = -0.11 ms over 4000+ frames at 48-116 Mbit/s), so the deadline is "decoded before the latch"
+ * and margin >= 0 for every shown frame. A frame that misses shows up with a margin of ~one period on the
+ * next latch, never negative: controllers must treat margin near one period as "late". Aim ~+1 ms. */
 typedef struct swv_vsync {
     int64_t last_latch_ns;   /* client mono: SF latch time of the newest latched frame */
     int64_t last_present_ns; /* client mono: present fence time of the newest shown frame */
     int64_t period_ns;       /* measured latch-to-latch period (median) */
-    int32_t margin_us;       /* median margin over the last 16 latched frames */
+    int32_t margin_us;       /* median (latch - decoded) over the last 16 latched frames */
     int32_t samples;         /* frames that contributed (0 = no data yet) */
 } swv_vsync;
 int swv_get_vsync(swv_session *s, swv_vsync *out);

@@ -784,7 +784,7 @@ extern "C" int swv_get_vsync(swv_session *s, swv_vsync *o) {
     for (int i = 0; i < 64 && (int)margins.size() < 16; i++) {
         FrameRec *r = s->rec_if(last - (uint32_t)i);
         if (!r) continue;
-        int64_t l = r->latch.load(), tx = r->txn.load();
+        int64_t l = r->latch.load(), tx = r->decoded.load();
         if (l <= 0 || tx <= 0) continue;
         if (!o->last_latch_ns) o->last_latch_ns = l;
         if (!o->last_present_ns && r->present.load() > 0) o->last_present_ns = r->present.load();

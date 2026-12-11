@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Summarise a swagvideo frames CSV (swv_dump_csv). Usage: frames_summary.py run.csv [--skip N]"""
-import csv, sys
+import csv, gzip, sys
 
 def pct(v, p):
     if not v:
@@ -17,7 +17,7 @@ def fmt(name, v):
 def main():
     path = sys.argv[1]
     skip = int(sys.argv[sys.argv.index('--skip') + 1]) if '--skip' in sys.argv else 24
-    rows = list(csv.DictReader(open(path)))[skip:]
+    rows = list(csv.DictReader((gzip.open(path, "rt") if path.endswith(".gz") else open(path))))[skip:]
     g = lambda r, k: int(r[k])
     dec, pres, tot, rx, slack, codec_out = [], [], [], [], [], []
     shown = [r for r in rows if r['shown'] == '1']
