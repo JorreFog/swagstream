@@ -142,15 +142,18 @@ std::unique_ptr<GpuContext> GpuContext::create(std::string* err, bool high_prior
             {VK_QUEUE_GLOBAL_PRIORITY_REALTIME_KHR, "realtime"},
             {VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR, "high"},
         };
+        std::string tried;
         for (auto& [lvl, name] : levels) {
             gpi.globalPriority = lvl;
             qci.pNext = &gpi;
             r = vkCreateDevice(g->phys, &dci, nullptr, &g->device);
             if (r == VK_SUCCESS) {
-                g->queue_priority = name;
+                g->queue_priority = name + tried;
                 break;
             }
+            tried += std::string(" (") + name + " refused: VkResult " + std::to_string(r) + ")";
         }
+        if (r != VK_SUCCESS) g->queue_priority_note = tried;
         if (r != VK_SUCCESS) {
             exts.pop_back();
             dci.enabledExtensionCount = uint32_t(exts.size());
@@ -159,7 +162,7 @@ std::unique_ptr<GpuContext> GpuContext::create(std::string* err, bool high_prior
     if (r != VK_SUCCESS) {
         qci.pNext = nullptr;
         VKR(vkCreateDevice(g->phys, &dci, nullptr, &g->device));
-        g->queue_priority = "default";
+        g->queue_priority = "default" + g->queue_priority_note;
     }
     vkGetDeviceQueue(g->device, g->queue_family, 0, &g->queue);
 #define LOADFN(name) g->name = reinterpret_cast<PFN_##name>(vkGetDeviceProcAddr(g->device, #name))

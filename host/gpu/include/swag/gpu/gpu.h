@@ -30,7 +30,8 @@ public:
     VkQueue queue = VK_NULL_HANDLE;
     uint32_t queue_family = 0;
     bool async_compute = false;     // compute-only family in use
-    std::string queue_priority;     // "realtime"/"high"/"medium"/"default"
+    std::string queue_priority;     // "realtime"/"high"/"default" (+ why higher levels were refused)
+    std::string queue_priority_note;
     float timestamp_period_ns = 1.0f;
     uint8_t uuid[VK_UUID_SIZE] = {};
     std::string device_name;

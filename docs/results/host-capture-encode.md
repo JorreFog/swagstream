@@ -1,0 +1,156 @@
+# host-capture-encode results
+
+Host: RTX 4080 SUPER (2 NVENC engines), driver 620.85.02 (NVENC API 13.1), KWin 6.8.3, kernel 7.3,
+`nvidia_drm.vblank=N` (as of these runs). Dummy plug HDMI-A-1 at 1920x1080@120.000 SDR.
+Tool: `swag-capbench` (host/encode/swag_capbench.cpp). Every number below is from a run quoted here, not an estimate.
+Stage clocks are CLOCK_MONOTONIC on the pipeline thread:
+
+- **detect**: the fb-id poll that saw a new KWin commit (KMS) / the test pattern frame finished rendering (pattern).
+- **acquire**: dma-buf fds in hand (helper IPC: GETPLANE + GETFB2 + PRIME export + GEM close).
+- **CSC done**: RGB -> P010/NV12 compute pass finished (CPU saw the fence).
+- **encoded**: `nvEncLockBitstream` returned the whole frame (or the first slice, subframe mode).
+
+## 1. Capture privilege (what this machine needs)
+
+| Step | Unprivileged? | Measured |
+|---|---|---|
+| `DRM_IOCTL_MODE_GETPLANE` (fb id poll) on card1 | yes | 0.72-0.90 us/call |
+| `DRM_IOCTL_MODE_GETFB2` metadata | yes | handles = 0 |
+| `GETFB2` GEM handles -> dma-buf | **no**: DRM master (KWin) or CAP_SYS_ADMIN | `can_get_handles=0` as a user, `=1` via the helper |
+
+- Polaris' `/usr/libexec/polaris/polaris-kms` is the entire 38 MB Polaris server with `cap_sys_admin=ep`, run by
+  group `polaris-kms`. Not reusable as a helper.
+- Ours: `swag-kms-helper` (host/capture/swag_kms_helper.c, 50 KB, libc only), installed via the owner's
+  `swagstream-root install-kms-helper` at `/usr/local/libexec/swagstream/swag-kms-helper` (cap_sys_admin+ep, 0750).
+  It exports only the fb on the named connector's primary plane, over a SOCK_SEQPACKET on fd 3, no master,
+  no modeset, `PR_SET_NO_NEW_PRIVS`. The capture library spawns it (or does GETFB2 in-process if the process
+  itself already has the capability).
+- **fb ids get reused**: the same fb id 808 was AR24 on the idle desktop and AB30 under fullscreen mpv. The import
+  cache therefore keys on (fb id, dma-buf inode, format, modifier, size), with the helper exporting every frame
+  (cheap: see acquire below).
+
+## 2. Capture trigger: fb-id polling at 4 kHz (01 §5.3 option A)
+
+`swag-kmsprobe HDMI-A-1 5 4000` with mpv playing a 120 fps clip fullscreen on the plug:
+
+```
+polls=20000 avg_getplane_us=0.90 changes=600
+change interval ms: min=8.205 p50=8.255 p90=8.500 p99=8.501 max=8.503
+```
+
+Every KWin commit is seen (600 in 5 s = 120/s), quantised to the 0.25 ms poll period (mean trigger delay
+after the commit ~0.125 ms by construction; with vblank=N there is no kernel timestamp to measure it against yet).
+With nothing moving on the plug there are no commits and no frames (the pipeline idles, 100 ms timeouts).
+
+### Q1: is the frame complete when the fb id changes?
+
+Test: a 120 fps clip with the source frame number as 32 binary cells in the top AND bottom rows
+(ffmpeg `geq`, counter120.mkv), fullscreen on the plug via mpv (`--video-sync=display-resample`), captured by
+`swag-capbench --source kms`, decoded and read back by `host/encode/tools/counter_check.py`:
+
+```
+frames 963 in 8.02 s (120.0 fps), keyframes 1, dropped 0, recoveries 0
+implicit-fence waits 0, dma-buf imports 2 (cache hits 961)
+frames=963 torn(top!=bottom)=0 step histogram={-1199: 1, 1: 961}     (-1199 = the clip looping)
+```
+
+- **0 torn frames, 0 duplicates, 0 skips in 963 captured frames**: capturing at the moment the fb id changes
+  gives the complete, newest frame.
+- `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` (read) returned an already-signalled fence every time (0 waits). The code
+  still imports a pending fence as a Vulkan wait semaphore if one ever shows up.
+- Caveat: mpv's fullscreen frame was direct-scanout (AB30). A composited desktop and a GPU-bound game still
+  need the same check (todo; also the 240 Hz plug mode).
+
+## 3. Per-stage times
+
+### 3.1 Real KMS capture of the plug (mpv 120 fps clip on the plug), HEVC Main10 P1, split=2, 4 slices, 80 Mbit/s
+
+```
+frames 963 in 8.02 s (120.0 fps)
+  detect -> fds (acquire)    mean 0.022  p50 0.021  p90 0.025  p99 0.033  max 0.463 ms
+  fds -> CSC done            mean 0.200  p50 0.195  p90 0.261  p99 0.454  max 2.606 ms
+  encode (call -> locked)    mean 0.856  p50 0.898  p90 1.060  p99 1.543  max 2.342 ms
+  detect -> encoded (total)  mean 1.077  p50 1.115  p90 1.321  p99 2.127  max 4.156 ms
+```
+
+- Commit seen -> whole HEVC frame in memory: **1.1 ms p50, 2.1 ms p99**, plus the ~0.125 ms poll quantum.
+  (Polaris on this plug: 2.3-2.9 ms "host processing" [prior], which starts *after* its timer capture.)
+- The CSC compute pass itself is **0.020 ms GPU time** (timestamp queries); the 0.13-0.2 ms wall is submit +
+  CPU fence wakeup with mpv/KWin on the GPU. Removing the CPU wait (Vulkan timeline semaphore -> CUDA stream ->
+  `nvEncSetIOCudaStreams`) is the next small win.
+- One dma-buf import per buffer, then cache hits only (2 imports / 961 hits).
+
+### 3.2 Synthetic dma-buf test pattern (same import/CSC/encode path, block-linear modifier 0x0300000000606014-style)
+
+`swag-capbench --seconds 3` (no noise): CSC 0.047 ms p50 wall / 0.011 ms GPU, encode 0.634 p50 / 0.688 p99 ms,
+total 0.682 p50 / 0.750 p99 ms, 120.3 fps.
+
+### 3.3 Encoder matrix (pattern + 0.3 noise = hard content, 2 s each, encode = call -> locked, ms)
+
+| Size | Codec | Preset | split=2 (two engines) p50 / p99 | split off p50 / p99 |
+|---|---|---|---|---|
+| 1080p | HEVC Main10 | P1 | **0.723 / 0.745** | 1.258 / 1.289 |
+| 1080p | HEVC Main10 | P4 | 1.710 / 1.723 | 3.128 / 3.151 |
+| 1080p | AV1 10-bit | P1 | 0.771 / 0.850 | 1.322 / 1.410 |
+| 1080p | AV1 10-bit | P4 | 0.943 / 0.961 | 1.632 / 1.658 |
+| 1440p | HEVC Main10 | P1 | 1.518 / 1.546 | 1.870 / 1.897 |
+| 1440p | AV1 10-bit | P1 | **1.112 / 1.133** | 1.953 / 1.995 |
+| 1440p | AV1 10-bit | P4 | 1.621 / 1.682 | 2.904 / 2.979 |
+| 4K | HEVC Main10 | P1 | 2.102 / 2.149 | 3.911 / 3.953 |
+| 4K | AV1 10-bit | P1 | 2.164 / 2.230 | 4.042 / 4.090 |
+| 4K | AV1 10-bit | P4 | 3.596 / 3.788 | 6.322 / 6.511 |
+
+(80 Mbit/s at 1080p/1440p, 150 Mbit/s at 4K; HEVC P4 4K split-off = 11.5 ms, over the 8.33 ms budget.)
+Forced 2-way split saves 40-45 % everywhere. AV1 P4 + split at 1080p (0.94 ms) is a cheap quality step up.
+
+### 3.4 Sub-frame readback (`enableSubFrameWrite`) works on Linux
+
+`NV_ENC_CAPS_SUPPORT_SUBFRAME_READBACK = 1`; polling `nvEncLockBitstream(doNotWait=1)` returns slices as they
+finish. It is incompatible with split encode, so it trades total encode time for an early first slice
+(HEVC Main10 P1 1080p, pattern + 0.3 noise):
+
+| Mode | first slice available | whole frame |
+|---|---|---|
+| split=2, 4 slices (default) | (whole frame only) | 0.723 p50 |
+| subframe, 4 slices | 0.383 p50 | 1.248 p50 |
+| subframe, 8 slices | **0.251 p50** | 1.285 p50 |
+| no split, 1 slice | - | 1.246 p50 |
+
+All streams decode clean (ffmpeg, no errors). Whether it wins end-to-end depends on wire time: if sending a
+frame takes longer than ~0.55 ms (75 kB at < ~1 Gbit/s, i.e. Wi-Fi), streaming slices during the encode
+finishes the last packet earlier than split-then-send. Default stays split; `subframe_readback=true` is the
+experiment switch for host-session-net.
+
+## 4. Reference selection without IDR (03 §4.3, §9 risk 1): verified on Linux
+
+Method (`swag-capbench --loss FIRST:COUNT[:EVERY] --out full --lossy-out lossy` + `tools/loss_check.py`):
+frames in the loss pattern are written to the full stream but not to the lossy one; the emulated client acks
+every received frame and reports the loss one frame after the burst (the realistic case: frames after the lost
+one were already encoded against it). Pass = the lossy stream decodes with zero decoder errors **and** every
+received frame is bit-identical (framemd5) to the same frame decoded from the full stream, which is only true
+if no received frame ever predicted from a lost one.
+
+| Policy | Codec | 100:3 | 100:5 | 100:6 | 50:2 every 20 | 50:1 every 7 | 30:1 every 5 |
+|---|---|---|---|---|---|---|---|
+| Optimistic (`nvEncInvalidateRefFrames`) | HEVC | PASS, 0 extra IDR | PASS, 0 IDR | PASS via IDR (window) | PASS, 13 recoveries, 0 IDR | PASS, 36, 0 IDR | - |
+| Optimistic | AV1 | PASS, 0 IDR | PASS, encoder chose 1 key frame | PASS via IDR | PASS, 13, 0 IDR | PASS, 36, 0 IDR | - |
+| AckedOnly (LTR slots + ack, + invalidate lost) | HEVC | PASS, 0 IDR | (100:4: 1 IDR) | - | PASS, 13, 0 IDR | - | PASS, 55, 0 IDR |
+| AckedOnly | AV1 | PASS, 0 IDR | (100:4: 1 IDR) | - | PASS, 13, 0 IDR | - | PASS, 55, 0 IDR |
+
+- RFI on Linux (sync mode, CUDA) works as documented; the recovery frame predicts from the last good frame
+  (frame 103 -> ref 99 in the 100:3 run), cost ~ a normal P frame, no IDR.
+- Window: with `maxNumRefFramesInDPB = 6`, a burst of up to 5 lost frames (reported one frame later) recovers
+  without IDR; 6+ falls back to IDR. Raise the DPB if Wi-Fi bursts are longer (cost: memory only).
+- **Trap found**: LTR-marking every frame WITHOUT invalidating the lost ones leaves them in the HEVC RPS;
+  ffmpeg then fails with "Could not find ref with POC 99 / Error constructing the frame RPS" and stops decoding.
+  Fix (in the code): always `nvEncInvalidateRefFrames` the lost range, also in LTR mode.
+- AckedOnly with 4 LTR slots: recovers while the newest acked frame is <= 4 frames old.
+
+## 5. Not yet measured / next
+
+- vblank=1 (after the owner's reboot): measure commit-poll vs vblank timestamps (true trigger delay).
+- Plug at 240 Hz with the credit limiter at 120 fps; VRR on the plug (EDID rewritten, needs replug/reboot).
+- Q7 GPU priority: Vulkan global priority HIGH/REALTIME is refused (VK_ERROR_NOT_PERMITTED_KHR, needs
+  CAP_SYS_NICE); measure CSC latency under a GPU-bound load before asking for it.
+- Composited desktop + real game capture check (overlay planes, cursor plane are not composited yet).
+- HDR10 (BT.2020 PQ, P010 + metadata).
