@@ -207,6 +207,25 @@ What the numbers show:
 - I am not recommending swagstreamd use it until a repeat test after the reboot shows it is stable.
 - If it does prove stable, the plan is a nice'd encode worker (or swagstreamd itself installed via install-nice-binary), gated by a flag.
 
+### 5.2 Isolated retest of REALTIME after the reboot (19:51)
+
+Setup:
+- The only GPU users were KWin, the desktop apps and the test's own clients.
+- Each step was checked with `journalctl -k -b | grep Xid` and `vulkaninfo`.
+- Binary: `/usr/local/libexec/swagstream/swag-capbench` with `SWAG_VK_QUEUE=graphics SWAG_VK_PRIORITY=realtime`.
+
+| step | result | Xid |
+|---|---|---|
+| pattern, idle, 2 s | total p50 0.907 / p99 1.069 ms | 0 |
+| pattern + gpuburn 2.7 ms, 2.5 s | CSC 0.405/0.524, total 2.281/2.878 ms (default queue: 1.32 / 2.43/3.30) | 0 |
+| pattern + gpuburn 10.3 ms, 2.5 s | CSC 0.700/0.882, total 2.988/3.567 ms (default queue: 1.66 / 3.93/4.31) | 0 |
+| KMS + mpv mailbox counter clip, 3 s | 120.0 fps, 0 torn, all +1, total 0.901/1.042 | 0 |
+| KMS + mpv FIFO (software decode), 3 s | 29.6 fps (FIFO trap §6b), total 0.967/1.323 | 0 |
+
+- **No wedge in isolation, and the gain repeats.** Under load, total p50 is about 1 ms lower and p99 about 0.4-0.7 ms lower.
+- **Not re-run: the incident's other ingredient.** At the incident, KWin HDR was toggled (enable/disable, i.e. a modeset) while the REALTIME channel was capturing, with other agents' GPU clients running. I did not repeat that, because it risks another reboot.
+- **Verdict:** REALTIME stays **opt-in** (`SWAG_VK_QUEUE=graphics SWAG_VK_PRIORITY=realtime`, with the binary installed via install-nice-binary). Recommended use is only for streaming sessions where HDR is not toggled mid-session, until a soak test passes.
+
 ## 6. HDR10 (M1): host side, tests 1/3/4/6/7 — details in docs/results/hdr.md
 
 - Colour state is read per stream from the connector (unprivileged): `Colorspace`, `HDR_OUTPUT_METADATA`
