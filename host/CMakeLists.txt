@@ -42,6 +42,8 @@ target_link_libraries(swag-recv PRIVATE swag_hostcore)
 
 add_executable(swag-netem main/swag_netem.cpp)
 target_link_libraries(swag-netem PRIVATE swagcommon)
+add_executable(cc_replay tools/cc_replay.cpp)
+target_link_libraries(cc_replay PRIVATE swagcommon)
 
 if(SWAG_BUILD_TESTS)
     add_executable(test_hevc_sei tests/test_hevc_sei.cpp)
@@ -49,4 +51,7 @@ if(SWAG_BUILD_TESTS)
     add_test(NAME hevc_sei COMMAND test_hevc_sei)
     add_test(NAME e2e_loopback COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e_loopback.sh
              $<TARGET_FILE:swagstreamd> $<TARGET_FILE:swag-recv> $<TARGET_FILE:swag-netem>)
+    # CC regression on the recorded Odin Wi-Fi trace (docs/results/data/cc): the 2026-12-11 collapse had p50 ~10.
+    add_test(NAME cc_replay_wifi_sdr
+             COMMAND sh -c "gzip -dc '${PROJECT_SOURCE_DIR}/docs/results/data/cc/wifi-1211-sdr.csv.gz' | '$<TARGET_FILE:cc_replay>' - --drift-ppm 64 --min-target-p50 80")
 endif()

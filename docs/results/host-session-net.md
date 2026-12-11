@@ -209,6 +209,14 @@ Status by source:
   - Fix: pacing floor 250 Mbit/s (`min_pacing_bps`); capacity is measured only on trains of 8+ packets.
 - Not yet confirmed on Wi-Fi: this needs a real closed-loop run.
 
+**Reproduce.**
+- Traces: `docs/results/data/cc/wifi-1211-{sdr,hdr,kms,kmshdr}.csv.gz` (swagstreamd `--cc-csv`, Odin over Wi-Fi).
+- Command: `gzip -dc docs/results/data/cc/wifi-1211-sdr.csv.gz | build/host/cc_replay - --drift-ppm 64`.
+- The replay is faithful. Replaying the old controller over the SDR trace gives exactly the live run's decisions:
+  3983 decreases, 2459 increases, target p50 10.9 Mbit/s.
+- ctest `cc_replay_wifi_sdr` requires a replayed target p50 of at least 80 Mbit/s. It fails on the old controller
+  and passes on the new one (114.1).
+
 ## Not done / next
 
 - Real Wi-Fi run Odin ↔ swagstreamd (firewall is now open for 9900-9909/udp): CC + FEC + pacing on the real link.
