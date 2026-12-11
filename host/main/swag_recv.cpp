@@ -5,7 +5,7 @@
 //   swag-recv pair HOST [--pin NNNNNN]
 //   swag-recv stream HOST [--seconds N] [--out file.hevc] [--csv frames.csv] [--bitrate KBPS]
 //                         [--pad-test] [--no-nack] [--size WxH] [--fps N]
-//                         [--hdr] [--nits PEAK,AVG,MIN] [--hdr-pref auto|on|off] [--toggle-hdr-at S1,S2,...]
+//                         [--hdr] [--nits PEAK,AVG,MIN] [--hdr-pref auto|on|off] [--toggle-hdr-at S1,S2,...] [--lum-sweep S]
 //                         [--toggle-via-request]  (toggle with REQUEST_CONFIG instead of re-sent CLIENT_CAPS)
 //   --hdr advertises an HDR10/HLG display (default the Odin 2 panel: 420/210/0.323 nits, P3).
 //   --out FILE dumps the elementary stream of config 1 to FILE; later configs (mid-session switches) go to
@@ -150,6 +150,8 @@ int main(int argc, char** argv) {
     std::string out_path, csv_path;
     uint32_t bitrate = 0, fps = 0, w = 0, h = 0;
     uint8_t pad_slot = 0;  // 15 = latency-harness marker slot
+    double lum_sweep_at = -1;  // emulate a brightness-slider drag: 100 DISPLAY_LUMINANCE reports in 1 s
+    int lum_sent = 0;
     bool pad_test = false, nack = true, hdr_caps = false, toggle_via_request = false;
     double vsync_hz = 0;  // > 0: emulate a display latch at this rate and send VSYNC_REPORT (phase alignment test)
     std::deque<int32_t> margins;
@@ -172,6 +174,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-nack") nack = false;
         else if (a == "--hdr") hdr_caps = true;
         else if (a == "--toggle-via-request") toggle_via_request = true;
+        else if (a == "--lum-sweep") lum_sweep_at = std::stod(next());
         else if (a == "--vsync-sim") vsync_hz = std::stod(next());
         else if (a == "--nits") sscanf(next().c_str(), "%lf,%lf,%lf", &nits_peak, &nits_avg, &nits_min);
         else if (a == "--hdr-pref") {
@@ -374,6 +377,18 @@ int main(int argc, char** argv) {
             next_pad = now + std::chrono::milliseconds(250);
         }
         double el = std::chrono::duration<double>(now - t0).count();
+        if (lum_sweep_at >= 0 && lum_sent < 100 && el >= lum_sweep_at + lum_sent * 0.01 &&
+            sess.state() == ClientSession::State::Streaming) {
+            DisplayLuminance d;  // SDR white 203 -> 61 nits, peak 420 -> 160 (slider 1.0 -> 0.5)
+            double t = lum_sent / 99.0;
+            d.sdr_white_nits = uint16_t(203 - t * (203 - 61) + 0.5);
+            d.peak_nits = uint16_t(420 - t * (420 - 160) + 0.5);
+            d.brightness_1e4 = uint16_t(10000 - t * 5000);
+            d.flags = lum_sent < 99 ? 1 : 0;
+            sess.send_display_luminance(d);
+            if (++lum_sent == 100)
+                std::fprintf(stderr, "%.1fs: sent 100 DISPLAY_LUMINANCE reports (white 203->61, peak 420->160)\n", el);
+        }
         if (!toggles.empty() && el >= toggles.front() && sess.state() == ClientSession::State::Streaming) {
             toggles.erase(toggles.begin());
             hdr_pref = hdr_pref == HdrPref::Off ? HdrPref::On : HdrPref::Off;

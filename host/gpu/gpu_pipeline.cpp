@@ -478,9 +478,14 @@ bool CscPass::convert(ImportedImage& src, const CscOverlay* ovl, int n_ovl, int 
     pc.kr = opt.kr;
     pc.kb = opt.kb;
     if (opt.hdr_pq && src.linear_fp16) pc.flags |= 8u;
-    if (opt.hdr_pq && opt.tone_map && opt.dst_max_nits > 0 && opt.dst_max_nits < opt.src_max_nits) {
+    const float gain = opt.hdr_pq && opt.hdr_gain > 0 ? opt.hdr_gain : 1.0f;
+    if (gain != 1.0f) {
+        pc.flags |= 128u;
+        pc.sdr_white = gain;  // bit7 reuses the HDR->SDR field as the HDR gain
+    }
+    if (opt.hdr_pq && opt.tone_map && opt.dst_max_nits > 0 && opt.dst_max_nits < opt.src_max_nits * gain) {
         pc.flags |= 16u;
-        pc.src_max_pq = pq_encode(opt.src_max_nits);
+        pc.src_max_pq = pq_encode(opt.src_max_nits * gain);
         pc.dst_max_pq = pq_encode(opt.dst_max_nits);
         pc.dst_min_pq = pq_encode(opt.dst_min_nits);
     }

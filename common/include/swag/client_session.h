@@ -102,6 +102,9 @@ public:
     void update_caps(const ClientCaps& c);
     void set_hdr_pref(HdrPref p);
     void send_vsync_report(const VsyncReport& r);
+    // Panel luminance changed (brightness slider): reliable, host retargets tone-mapping without an IDR. seq is
+    // filled in here.
+    void send_display_luminance(DisplayLuminance d);
 
     // Stats access (thread-safe snapshots).
     ReassemblerStats video_stats() const;
@@ -112,6 +115,7 @@ public:
     StreamConfig config() const;
 
 private:
+    std::atomic<uint32_t> lum_seq_{0};
     bool handshake();
     void send_encrypted(PacketType t, const uint8_t* p, size_t n, bool input_socket, uint16_t flags = 0);
     void flush_control(uint64_t now);

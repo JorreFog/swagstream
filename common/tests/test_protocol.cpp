@@ -110,6 +110,25 @@ TEST(discovery_roundtrip) {
     CHECK(!DiscoveryAnnounce::decode(pb.data(), pb.size()).has_value());
 }
 
+TEST(display_luminance_roundtrip) {
+    DisplayLuminance d;
+    d.seq = 65535;
+    d.sdr_white_nits = 61;
+    d.peak_nits = 160;
+    d.min_millinits = 5;
+    d.brightness_1e4 = 4960;
+    d.flags = 1;
+    auto v = d.encode();
+    CHECK(v.size() == 12);
+    auto e = DisplayLuminance::decode(v);
+    CHECK(e.seq == 65535 && e.sdr_white_nits == 61 && e.peak_nits == 160 && e.min_millinits == 5 &&
+          e.brightness_1e4 == 4960 && e.flags == 1);
+    // short (older/newer) bodies decode without reading past the end
+    std::vector<uint8_t> shortb(v.begin(), v.begin() + 4);
+    auto f = DisplayLuminance::decode(shortb);
+    CHECK(f.seq == 65535 && f.sdr_white_nits == 61 && f.peak_nits == 0);
+}
+
 TEST(hdr_caps_config_metadata_roundtrip) {
     ClientCaps c;
     c.hdr = hdrbit::kHdr10 | hdrbit::kHlg;

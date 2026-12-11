@@ -63,6 +63,14 @@ private:
     void send_stats(uint64_t now);
     void on_vsync(const VsyncReport& r);
     void kwin_follow(int want_color);
+    void on_display_luminance(const DisplayLuminance& d);
+    void apply_luminance(uint64_t now);
+    // DISPLAY_LUMINANCE: newest pending report, applied at most every 200 ms (no IDR per slider step)
+    std::mutex lum_mu_;
+    bool lum_pending_ = false, lum_have_seq_ = false;
+    uint16_t lum_seq_ = 0;
+    DisplayLuminance lum_;
+    uint64_t lum_applied_at_ = 0, lum_reports_ = 0, lum_applies_ = 0;
     bool kwin_hdr_restore_ = false;  // we switched KWin's HDR off on the connector: switch it back on
     void on_audio(const uint8_t* p, size_t n, uint64_t t);
 

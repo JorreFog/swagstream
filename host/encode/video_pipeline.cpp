@@ -59,6 +59,9 @@ public:
     uint32_t cur_bitrate = 0;
     DisplayVolume want_display;
     bool display_changed = false;
+    DisplayVolume want_live;
+    bool live_changed = false;
+    uint64_t live_updates = 0;
     ColorMode want_color = ColorMode::Auto;
     bool color_changed = false;
     gpu::CscOptions csc_opt;
@@ -224,8 +227,13 @@ public:
             csc_opt.kr = 0.2627f;
             csc_opt.kb = 0.0593f;
             csc_opt.hdr_pq = c.transfer == 16;
-            csc_opt.tone_map = csc_opt.hdr_pq && tone_mapping(hdr_state);
+            // Brightness anchor: the content's reference white -> the client's current SDR-white level. Reference =
+            // KWin's SDR brightness for KMS capture (where KWin draws SDR white), 203 nits (BT.2408) otherwise.
+            const float ref_white = kms && cfg.sdr_white_nits > 0 ? cfg.sdr_white_nits : 203.0f;
+            csc_opt.hdr_gain = display.sdr_white_nits > 0 ? display.sdr_white_nits / ref_white : 1.0f;
             csc_opt.src_max_nits = content_max(hdr_state);
+            csc_opt.tone_map = csc_opt.hdr_pq && cfg.tone_map && display.max_nits > 0 &&
+                               display.max_nits < csc_opt.src_max_nits * csc_opt.hdr_gain;
             csc_opt.dst_max_nits = display.max_nits;
             csc_opt.dst_min_nits = display.min_nits;
         }
@@ -259,9 +267,9 @@ public:
         }
         if (csc_opt.hdr_pq) {
             char b[160];
-            snprintf(b, sizeof b, " | hdr: content max %.0f nits, display %.0f/%.0f/%.4f nits, tone-map %s",
+            snprintf(b, sizeof b, " | hdr: content max %.0f nits, display %.0f/%.0f/%.4f nits, sdr white %.0f (gain %.2f), tone-map %s",
                      csc_opt.src_max_nits, display.max_nits, display.max_avg_nits, display.min_nits,
-                     csc_opt.tone_map ? "BT.2390" : "off");
+                     display.sdr_white_nits, csc_opt.hdr_gain, csc_opt.tone_map ? "BT.2390" : "off");
             desc += b;
         }
     }
@@ -310,6 +318,11 @@ public:
         std::lock_guard<std::mutex> l(mu);
         want_display = d;
         display_changed = true;
+    }
+    void set_display_live(const DisplayVolume& d) override {
+        std::lock_guard<std::mutex> l(mu);
+        want_live = d;
+        live_changed = true;
     }
 
     VideoStats stats() const override {
@@ -365,6 +378,18 @@ public:
                     fprintf(stderr, "swag video: colour change: %s\n", err.c_str());
                     return false;
                 }
+            }
+        }
+        {
+            std::unique_lock<std::mutex> l(mu);
+            if (live_changed) {  // tone-map target only: CSC parameters, no encoder reset / IDR
+                live_changed = false;
+                display = want_live;
+                live_updates++;
+                l.unlock();
+                update_csc(enc->config().color);
+                std::lock_guard<std::mutex> l2(mu);
+                make_desc();
             }
         }
         gpu::ImportedImage* im = importer->get(f, &err);

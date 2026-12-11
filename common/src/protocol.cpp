@@ -675,6 +675,30 @@ VsyncReport VsyncReport::decode(const std::vector<uint8_t>& b) {
     return s;
 }
 
+std::vector<uint8_t> DisplayLuminance::encode() const {
+    std::vector<uint8_t> v;
+    Writer w(v);
+    w.u16(seq);
+    w.u16(sdr_white_nits);
+    w.u16(peak_nits);
+    w.u16(min_millinits);
+    w.u16(brightness_1e4);
+    w.u8(flags);
+    w.u8(0);
+    return v;
+}
+DisplayLuminance DisplayLuminance::decode(const std::vector<uint8_t>& b) {
+    Reader r(b.data(), b.size());
+    DisplayLuminance d;
+    d.seq = r.u16();
+    d.sdr_white_nits = r.u16();
+    d.peak_nits = r.u16();
+    d.min_millinits = r.u16();
+    d.brightness_1e4 = r.u16();
+    d.flags = r.u8();
+    return d;
+}
+
 std::vector<uint8_t> Rumble::encode() const {
     std::vector<uint8_t> v;
     Writer w(v);

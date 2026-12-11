@@ -255,6 +255,26 @@ Regressions, all PASS:
 
 Not yet verified on the real plug in HDR (KWin PQ scan-out).
 
+## Live brightness → tone-map retarget (owner eye test blocker 1, protocol side)
+
+Implementation:
+- `DISPLAY_LUMINANCE` (0x0A, c→h, reliable) and `ClientSession::send_display_luminance()`.
+- swagstreamd keeps the newest report and applies at most one per 200 ms through `VideoPipeline::set_display_live()`.
+  That changes only CSC parameters: no encoder reset, no IDR.
+- CSC: a linear gain moves the content's reference white (KWin SDR brightness for KMS, else 203) to the client's
+  SDR white, then BT.2390 tone-maps to the client's current peak. Flags bit 7; host-capture-encode may refine the
+  mapping.
+
+| Test | Result |
+|---|---|
+| Static anchor (capbench `--display 420:200:0.005:100`) | 203 → 99.9 nits (target 100), 1000 → 418.9, worst 0.47 codes, PASS |
+| Live change at frame 45 (`--display-live-at 45`) | frame 60 pixels PASS, **1 key frame in the stream** |
+| Slider drag end to end (swagstreamd + `swag-recv --lum-sweep`: 100 reports, white 203→61, peak 420→160) | host log "100 reports, 11 applied"; stream **1 key frame**; final frame 203 → 60.7 nits (target 61), peak 160.0, worst 0.47 codes, PASS |
+| No anchor (regression) | PASS, worst 0.59 codes |
+
+By design, the SEI mastering values keep the session's original target. The live check's test 1 shows mastering
+max 1000 where the new target is 420. The client must not tone-map from the SEI again.
+
 ## Not done / next
 
 - Real Wi-Fi run Odin ↔ swagstreamd (firewall is now open for 9900-9909/udp): CC + FEC + pacing on the real link.

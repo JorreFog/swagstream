@@ -64,6 +64,12 @@ public:
     // Live colour change (0 auto, 1 SDR, 2 HDR); next frame is an IDR. false = not supported -> restart the source.
     virtual bool set_color(int color) { (void)color; return false; }
     virtual void set_display(float max_nits, float avg_nits, float min_nits) { (void)max_nits, (void)avg_nits, (void)min_nits; }
+    // DISPLAY_LUMINANCE: live tone-map target (CSC only, no IDR). 0 = keep the current value of that field.
+    // Returns false if the source can't (synthetic, SDR-only).
+    virtual bool set_display_live(float peak_nits, float sdr_white_nits, float min_nits) {
+        (void)peak_nits, (void)sdr_white_nits, (void)min_nits;
+        return false;
+    }
     virtual double encode_p50_ms() const { return 0; }
     virtual double encode_p99_ms() const { return 0; }
     virtual double capture_p50_ms() const { return 0; }

@@ -181,6 +181,7 @@ enum class MsgType : uint8_t {
     RequestIdr = 0x07,
     Keepalive = 0x08,
     HdrMetadata = 0x09,
+    DisplayLuminance = 0x0A,
     FrameAck = 0x10,
     TrainReport = 0x11,
     LossReport = 0x12,
@@ -405,6 +406,22 @@ struct HdrMetadataMsg {
     uint16_t max_cll = 0, max_fall = 0;
     std::vector<uint8_t> encode() const;
     static HdrMetadataMsg decode(const std::vector<uint8_t>& b);
+};
+
+// DISPLAY_LUMINANCE (c->h, reliable): what the client panel shows *right now* (brightness slider, ambient
+// boost), in PQ signal nits. Sent when it changes (the host keeps only the newest seq and applies at most every
+// 200 ms, without an IDR). sdr_white_nits = the PQ level that looks as bright as the user's SDR white at the current
+// brightness: the host maps the content's reference white (203 nits) there. peak_nits = highest PQ level that still
+// gets brighter (tone-map target); 0 = keep the CLIENT_CAPS panel peak.
+struct DisplayLuminance {
+    uint16_t seq = 0;
+    uint16_t sdr_white_nits = 0;
+    uint16_t peak_nits = 0;
+    uint16_t min_millinits = 0;
+    uint16_t brightness_1e4 = 0;  // slider position x 10000 (informational)
+    uint8_t flags = 0;            // bit0: still changing (slider moving)
+    std::vector<uint8_t> encode() const;
+    static DisplayLuminance decode(const std::vector<uint8_t>& b);
 };
 
 struct Rumble {

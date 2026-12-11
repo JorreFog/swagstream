@@ -126,6 +126,7 @@ struct CscOptions {
     float dst_max_nits = 0;      // client display peak (0 = no tone mapping)
     float dst_min_nits = 0;
     float scrgb_nits = 80;
+    float hdr_gain = 1.0f;       // HDR PQ out: linear-light gain before tone-mapping (client SDR-white anchor)
     // HDR source -> SDR stream (BT.709, gamma 2.2): PQ BT.2020 (or scRGB FP16) input, sdr_white_nits -> 1.0,
     // BT.2020 -> BT.709 with luminance-preserving desaturation, highlights clipped keeping the hue (or rolled off
     // from sdr_knee * sdr_white up to src_max_nits when sdr_knee < 1). Ignores hdr_pq/tone_map.

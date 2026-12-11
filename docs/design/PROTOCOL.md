@@ -281,6 +281,7 @@ Unreliable messages are latest-wins state or periodic reports. DSCP: CS6 (48) fo
 | 0x07 | `REQUEST_IDR` | c→h | R | u32 `last_valid_frame` (fallback only; normal loss handling is ACK-based) |
 | 0x08 | `KEEPALIVE` | both | – | empty |
 | 0x09 | `HDR_METADATA` | h→c | R | u8 `config_id` ‖ u8 + u16 reserved ‖ u32 `from_frame` (first frame whose SEI carries it) ‖ 24 B mastering display (§7.3 layout) ‖ u16 `max_cll` ‖ u16 `max_fall`. Static metadata changed inside the current config: the decoder keeps running, the client updates `KEY_HDR_STATIC_INFO` / `setHdrMetadata` |
+| 0x0A | `DISPLAY_LUMINANCE` | c→h | R | u16 `seq` ‖ u16 `sdr_white_nits` ‖ u16 `peak_nits` ‖ u16 `min_millinits` ‖ u16 `brightness_1e4` ‖ u8 `flags` (bit0 = still changing) ‖ u8 reserved. What the panel shows *now*, in PQ signal nits: `sdr_white_nits` = the PQ level that looks as bright as the user's SDR white at the current brightness, `peak_nits` = highest PQ level that still gets brighter (0 = keep). Sent on every change; the host keeps the newest `seq` (mod 2¹⁶) and applies at most one per 200 ms, as a tone-map retarget with **no IDR and no new SEI** (§7.3.2) |
 | 0x10 | `FRAME_ACK` | c→h | – | u32 `newest_valid` ‖ u32 `valid_bitmap` (bit i = frame `newest_valid−1−i` valid) ‖ ts32 `complete_ts` (client clock when `newest_valid` became valid) |
 | 0x11 | `TRAIN_REPORT` | c→h | – | per frame: u32 `frame_id` ‖ u16 `pkts_rx` ‖ u16 `pkts_sent` (from k+m sums of blocks seen) ‖ u32 `bytes_rx` ‖ ts32 `first_send` ‖ ts32 `last_send` (host clock, echoed from outer headers of the first/last arriving packet) ‖ ts32 `first_rx` ‖ ts32 `last_rx` (client clock) ‖ u16 `fec_used` (shards rebuilt) ‖ u16 reserved |
 | 0x12 | `LOSS_REPORT` | c→h | – | u32 `highest_seq` ‖ u32 `rx_total` ‖ u32 `lost_total` (seq gaps not filled within 50 ms) ‖ u32 `reordered_total` ‖ u16 `max_burst` (last interval) ‖ u16 `interval_ms` ‖ u32 `frames_lost_total` ‖ u32 `frames_fec_recovered_total` |
@@ -383,6 +384,22 @@ limited range, 10-bit only. The client configures the decoder and output surface
   the client applies them from `from_frame` on without recreating the decoder.
 - Host colour modes (`swagstreamd --hdr`): `auto` = HDR when the client allows it **and** the captured desktop is
   HDR (test pattern: HDR whenever allowed); `on` = HDR whenever the client allows it; `off` = SDR.
+
+#### 7.3.2 Live brightness (DISPLAY_LUMINANCE)
+
+The panel's HDR output follows the brightness slider (Odin 2: no HDR boost), so a fixed tone-map target is only
+right at one slider position. The client sends `DISPLAY_LUMINANCE` whenever its effective levels change; the
+client side defines the values (android-video). The host:
+- maps the content's reference white there: KWin's SDR brightness for KMS capture, 203 nits otherwise. This is a
+  linear-light gain `sdr_white_nits / reference` in the CSC pass;
+- then tone-maps (BT.2390) from `content max × gain` down to `peak_nits`;
+- coalesces the updates: the newest `seq` wins, at most one apply per 200 ms, so a slider drag gives about
+  5 updates per second;
+- changes only CSC parameters: no encoder reset, no IDR, and the SEI mastering/CLL values of the current config
+  stay as they were. The client must not tone-map again from the SEI (it asked for these levels).
+
+A colour-mode change or a CLIENT_CAPS display change still goes the §7.3.1 way (IDR + new SEI). The host keeps the
+last `sdr_white_nits` across those changes.
 
 
 ### 7.4 Congestion control (SFT-CC, Pudica-style; 03 §5.3)

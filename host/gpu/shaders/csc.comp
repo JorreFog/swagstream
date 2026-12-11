@@ -19,7 +19,8 @@ layout(push_constant) uniform PC {
                         // bit3: HDR out: linear input is scRGB (BT.709 primaries, 1.0 = scrgb_nits) -> BT.2020 PQ,
                         // bit4: BT.2390 EETF tone-map of PQ input from [0, src_max] to [dst_min, dst_max],
                         // bit5: output is PQ (overlays are converted from sRGB at 203 nits),
-                        // bit6: HDR -> SDR: input is PQ BT.2020 (or scRGB if bit1) -> BT.709 gamma 2.2, sdr_white = 1.0
+                        // bit6: HDR -> SDR: input is PQ BT.2020 (or scRGB if bit1) -> BT.709 gamma 2.2, sdr_white = 1.0,
+                        // bit7: HDR out: linear-light gain sdr_white (client SDR-white anchor) before bit4's tone-map
     float kr, kb;       // matrix: BT.709 = 0.2126, 0.0722; BT.2020nc = 0.2627, 0.0593
     float src_max_pq;   // PQ code of the content's max luminance (mastering max or 10000 nits)
     float dst_max_pq;   // PQ code of the client display's max luminance
@@ -142,6 +143,7 @@ vec3 fetch(ivec2 p) {
         }
     }
     if (pc.n_ovl > 0u) c = blend_overlays(clamp(c, 0.0, 1.0), (vec2(p) + 0.5) * pc.src_size / vec2(pc.dst_size));
+    if ((pc.flags & 128u) != 0u) c = lin_to_pq(pq_to_lin(clamp(c, 0.0, 1.0)) * pc.sdr_white);
     if ((pc.flags & 16u) != 0u) c = tone_map(clamp(c, 0.0, 1.0));
     return clamp(c, 0.0, 1.0);
 }

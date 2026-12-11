@@ -34,6 +34,10 @@ struct DisplayVolume {
     float max_nits = 0;      // peak
     float max_avg_nits = 0;  // max frame-average
     float min_nits = 0;
+    // PQ level (nits) that looks like the user's SDR white on the client right now (0 = no anchor): the content's
+    // reference white (KMS: VideoConfig::sdr_white_nits = KWin's SDR brightness; else 203) is scaled there before
+    // tone-mapping to max_nits (DISPLAY_LUMINANCE).
+    float sdr_white_nits = 0;
     bool operator==(const DisplayVolume&) const = default;
 };
 
@@ -133,6 +137,9 @@ public:
     virtual void set_color(ColorMode m) = 0;
     // Client display volume changed (or arrived after create): new tone-map target + metadata, next frame is an IDR.
     virtual void set_display(const DisplayVolume& d) = 0;
+    // Same target change, but only the CSC tone-map parameters move: no encoder reconfigure, no IDR, SEI
+    // mastering data unchanged (the client asked for this volume). For live brightness changes.
+    virtual void set_display_live(const DisplayVolume& d) = 0;
 
     virtual VideoStats stats() const = 0;
 };

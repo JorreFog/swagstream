@@ -556,6 +556,10 @@ void ClientSession::request_idr() {
 void ClientSession::request_config(const StreamConfig& want) { queue_ctrl(MsgType::RequestConfig, want.encode(), true); }
 
 void ClientSession::send_vsync_report(const VsyncReport& r) { queue_ctrl(MsgType::VsyncReport, r.encode(), false); }
+void ClientSession::send_display_luminance(DisplayLuminance d) {
+    d.seq = uint16_t(lum_seq_.fetch_add(1) + 1);
+    queue_ctrl(MsgType::DisplayLuminance, d.encode(), true);
+}
 
 ReassemblerStats ClientSession::video_stats() const {
     std::lock_guard<std::mutex> lk(mu_);

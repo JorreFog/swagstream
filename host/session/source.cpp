@@ -231,6 +231,7 @@ public:
                 std::fprintf(stderr, "swagstreamd: KWin SDR brightness of %s: %.0f nits (SDR white for HDR->SDR)\n",
                              c.connector.c_str(), vc.sdr_white_nits);
         }
+        vol_ = vc.display;
         p_ = VideoPipeline::create(vc, err);
         return p_ != nullptr;
     }
@@ -279,15 +280,25 @@ public:
         return true;
     }
     void set_display(float mx, float avg, float mn) override {
-        DisplayVolume d;
-        d.max_nits = mx;
-        d.max_avg_nits = avg;
-        d.min_nits = mn;
-        p_->set_display(d);
+        std::lock_guard<std::mutex> l(dmu_);
+        vol_.max_nits = mx;
+        vol_.max_avg_nits = avg;
+        vol_.min_nits = mn;  // sdr_white_nits (from DISPLAY_LUMINANCE) is kept
+        p_->set_display(vol_);
+    }
+    bool set_display_live(float peak, float sdr_white, float mn) override {
+        std::lock_guard<std::mutex> l(dmu_);
+        if (peak > 0) vol_.max_nits = peak;
+        if (sdr_white > 0) vol_.sdr_white_nits = sdr_white;
+        if (mn > 0) vol_.min_nits = mn;
+        p_->set_display_live(vol_);
+        return true;
     }
 
 private:
     std::unique_ptr<VideoPipeline> p_;
+    std::mutex dmu_;
+    DisplayVolume vol_;  // current client display target (caps + DISPLAY_LUMINANCE)
     SliceFn fn_;
     bool stopped_ = false;
 };

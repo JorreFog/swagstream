@@ -191,6 +191,9 @@ def main():
     ap.add_argument("--content-max", type=float, default=1000.0)
     ap.add_argument("--frame", type=int, default=30)
     ap.add_argument("--tol", type=float, default=3.0, help="allowed |error| in 10-bit codes")
+    ap.add_argument("--sdr-white-target", type=float, default=0.0,
+                    help="client SDR-white level (DISPLAY_LUMINANCE): content 203 nits is scaled there before tone-mapping")
+    ap.add_argument("--max-keyframes", type=int, default=0, help="fail if the stream has more key frames (live change test)")
     ap.add_argument("--sdr", action="store_true", help="HDR->SDR mode (PQ pattern streamed as SDR)")
     ap.add_argument("--sdr-white", type=float, default=203.0)
     ap.add_argument("--sdr-knee", type=float, default=1.0)
@@ -201,7 +204,8 @@ def main():
     if a.display:
         parts = [float(x) for x in a.display.split(":")] + [0.0, 0.0]
         dmax, davg, dmin = parts[0], parts[1], parts[2]
-    tm = (pq(a.content_max), pq(dmax), pq(dmin)) if 0 < dmax < a.content_max else None
+    gain = a.sdr_white_target / 203.0 if a.sdr_white_target > 0 else 1.0
+    tm = (pq(a.content_max * gain), pq(dmax), pq(dmin)) if 0 < dmax < a.content_max * gain else None
     ok = True
 
     # ---- test 1: signalling
@@ -276,7 +280,7 @@ def main():
     grey_out = {}
     for i, (name, rgb) in enumerate(patches):
         x, y = 64 + i * 160 + 64, 128
-        exp = ycc(tone_map(rgb, tm))
+        exp = ycc(tone_map([pq(pq_inv(c) * gain) for c in rgb], tm))
         got = sample(x, y)
         err = max(abs(e - g) for e, g in zip(exp, got))
         worst = max(worst, err)
@@ -301,7 +305,7 @@ def main():
     peak_out = max(max(o for _, o in ramp), max(grey_out.values()))
     print("test4 ramp (nits in -> decoded nits):", " ".join("%.0f->%.0f" % r for r in ramp[::3]))
     if tm:
-        exp203 = pq_inv(tone_map([white] * 3, tm)[0])
+        exp203 = pq_inv(tone_map([pq(203.0 * gain)] * 3, tm)[0])
         p_ok = peak_out <= dmax * 1.02
         w_ok = abs(grey_out["grey 203"] - exp203) <= exp203 * 0.02
         mono = all(b[1] >= a_[1] - 1.0 for a_, b in zip(ramp, ramp[1:]))
@@ -310,10 +314,16 @@ def main():
                                      "PASS" if w_ok else "FAIL", "PASS" if mono else "FAIL"))
         ok4 = p_ok and w_ok and mono
     else:
-        ok4 = abs(grey_out["grey 1000"] - 1000) < 20 and abs(grey_out["grey 203"] - 203) < 4
+        ok4 = abs(grey_out["grey 1000"] - 1000 * gain) < 20 * gain and abs(grey_out["grey 203"] - 203 * gain) < 4
         print("  no tone mapping: 1000 -> %.1f, 203 -> %.1f nits" % (grey_out["grey 1000"], grey_out["grey 203"]))
     print("test4", "PASS" if ok4 else "FAIL")
     ok &= ok4
+    if a.max_keyframes:
+        kf = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "frame=key_frame",
+                             "-of", "csv=p=0", a.stream], capture_output=True, text=True).stdout.split().count("1")
+        okk = kf <= a.max_keyframes
+        print("key frames in stream: %d (max %d) %s" % (kf, a.max_keyframes, "PASS" if okk else "FAIL"))
+        ok &= okk
     return 0 if ok else 1
 
 

@@ -194,6 +194,9 @@ void Session::on_control(std::vector<ControlMsg>&& raw, uint64_t now) {
                 send_control_now(MsgType::ClockPong, r.encode());
                 break;
             }
+            case MsgType::DisplayLuminance:
+                on_display_luminance(DisplayLuminance::decode(m.body));
+                break;
             case MsgType::VsyncReport:
                 on_vsync(VsyncReport::decode(m.body));
                 break;
@@ -762,7 +765,7 @@ void Session::send_stats(uint64_t now) {
         std::fprintf(stderr,
                      "swagstreamd: %.0fs sent %u fr (IDR %u) | rate tgt %u act %u cap %u kbit/s | fec %.1f%% | "
                      "send p50 %u us | nack %u | loss %u/%u burst %u | client fr rx %u dec %u pres %u drop %u, "
-                     "decode p50 %u us | cc qd %.0f us trend %.0f, last 1 s hold/inc/dec/cong %u/%u/%u/%u, min parity %d | phase margin %d us, %u shifts, total %+.0f us | harness markers %u\n",
+                     "decode p50 %u us | cc qd %.0f us trend %.0f, last 1 s hold/inc/dec/cong %u/%u/%u/%u, min parity %d | phase margin %d us, %u shifts, total %+.0f us | harness markers %u | luminance %u reports, %u applied\n",
                      double(now - created_) / 1e6, hs.frames_sent, hs.idr_count, hs.target_bitrate_kbps,
                      hs.actual_bitrate_kbps, hs.est_capacity_kbps, hs.fec_permille / 10.0, hs.send_us_p50,
                      hs.nack_repairs, last_loss_.lost_total, last_loss_.rx_total, last_loss_.max_burst,
@@ -770,11 +773,42 @@ void Session::send_stats(uint64_t now) {
                      last_client_stats_.frames_presented, last_client_stats_.frames_dropped,
                      last_client_stats_.decode_us_p50, cc_qd_, cc_trend_, unsigned(cc_act_[0]), unsigned(cc_act_[1]),
                      unsigned(cc_act_[2]), unsigned(cc_act_[3]), cc_minp_, last_margin_us_, unsigned(phase_shifts_),
-                     phase_shift_total_us_, unsigned(markers_));
+                     phase_shift_total_us_, unsigned(markers_), unsigned(lum_reports_), unsigned(lum_applies_));
+    }
+}
+
+void Session::on_display_luminance(const DisplayLuminance& d) {
+    std::lock_guard<std::mutex> lk(lum_mu_);
+    lum_reports_++;
+    // seq is mod 2^16; reliable delivery may reorder after a retransmit: keep only newer ones
+    if (lum_have_seq_ && int16_t(uint16_t(d.seq - lum_seq_)) <= 0) return;
+    lum_have_seq_ = true;
+    lum_seq_ = d.seq;
+    lum_ = d;
+    lum_pending_ = true;
+}
+
+void Session::apply_luminance(uint64_t now) {
+    DisplayLuminance d;
+    {
+        std::lock_guard<std::mutex> lk(lum_mu_);
+        if (!lum_pending_ || now < lum_applied_at_ + 200'000) return;
+        lum_pending_ = false;
+        lum_applied_at_ = now;
+        d = lum_;
+    }
+    if (!src_) return;
+    if (src_->set_display_live(d.peak_nits, d.sdr_white_nits, d.min_millinits / 1000.0f)) {
+        lum_applies_++;
+        if (o_.verbose)
+            std::fprintf(stderr, "swagstreamd: display luminance #%u: SDR white %u, peak %u nits (brightness %.3f)%s\n",
+                         unsigned(d.seq), unsigned(d.sdr_white_nits), unsigned(d.peak_nits), d.brightness_1e4 / 1e4,
+                         d.flags & 1 ? " (moving)" : "");
     }
 }
 
 void Session::tick(uint64_t now) {
+    apply_luminance(now);
     std::vector<std::vector<uint8_t>> pkts;
     {
         std::lock_guard<std::mutex> lk(ctrl_mu_);
