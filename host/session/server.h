@@ -49,6 +49,7 @@ struct ServerOptions {
     std::string csv_path;       // per-frame host timing CSV
     std::string cc_csv_path;    // per-TRAIN_REPORT congestion-control trace CSV
     bool verbose = false;
+    bool rt = true;             // SCHED_FIFO for the net + synthetic source threads (best effort)
 };
 
 class Session;

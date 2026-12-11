@@ -49,6 +49,9 @@ private:
 
 // Busy-wait/sleep hybrid until CLOCK_MONOTONIC reaches t_ns (sub-10 µs precision).
 void wait_until_ns(uint64_t t_ns);
+// Best effort: SCHED_FIFO at `prio` for the calling thread (needs CAP_SYS_NICE or rtkit), else nice -10, else
+// nothing. Returns a short description of what took effect.
+std::string set_thread_realtime(int prio);
 // Egress qdisc of the interface carrying the default route ("fq_codel", "fq", ...).
 std::string default_route_qdisc();
 

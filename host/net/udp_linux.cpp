@@ -7,6 +7,10 @@
 #include <netinet/in.h>
 #include <netinet/udp.h>
 #include <poll.h>
+#include <pthread.h>
+#include <sched.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -66,6 +70,14 @@ void wait_until_ns(uint64_t t) {
         }
         // else spin
     }
+}
+
+std::string set_thread_realtime(int prio) {
+    sched_param sp{};
+    sp.sched_priority = prio;
+    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0) return "SCHED_FIFO " + std::to_string(prio);
+    if (setpriority(PRIO_PROCESS, pid_t(syscall(SYS_gettid)), -10) == 0) return "nice -10 (SCHED_FIFO refused)";
+    return "normal (SCHED_FIFO and nice refused: no CAP_SYS_NICE)";
 }
 
 bool LinuxUdp::open(uint16_t port, std::string* err) {

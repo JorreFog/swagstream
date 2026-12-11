@@ -393,6 +393,7 @@ SourceConfig Session::source_config() const {
     sc.preset = o_.preset;
     sc.bitrate_kbps = applied_kbps_.load() ? applied_kbps_.load() : cfg_.bitrate_kbps;
     sc.color = color_mode_;
+    sc.rt = o_.rt;
     sc.target_max_nits = caps_.panel_max_nits;
     sc.target_avg_nits = caps_.panel_max_avg_nits;
     sc.target_min_nits = float(caps_.panel_min_millinits) / 1000.0f;

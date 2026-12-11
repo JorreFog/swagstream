@@ -247,6 +247,7 @@ void Server::end_session(const char* why) {
 }
 
 int Server::run() {
+    if (o_.rt) std::fprintf(stderr, "swagstreamd: net thread: %s\n", set_thread_realtime(9).c_str());
     RecvBatch* batch = new RecvBatch;
     while (!stop_) {
         sock_.recv(*batch, 1);

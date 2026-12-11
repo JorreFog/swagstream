@@ -116,6 +116,26 @@ HDR_METADATA from frame 1 (MaxFALL 203, BT.2020), and swag-recv logged it.
 - Real pipeline: the restart takes 219 ms (no video during it). That is acceptable for a settings toggle but
   visible; a live `set_color()` on VideoPipeline would remove it (asked of host-capture-encode).
 
+## Send-loop stalls: CPU scheduling A/B (2026-12-11 19:36)
+
+16 normal-priority CPU spinners for 15 s; synthetic source, 1080p120, 4 slices, localhost; frames 60+ only.
+Script: scratchpad `rt/ab.sh`.
+
+| Run | host send spread p50 / p99 / max | client capture→complete p50 / p99 / max | frames > 5 ms |
+|---|---|---|---|
+| no load, SCHED_FIFO | 1.40 / 1.85 / 1.9 ms | 1.51 / 1.98 / 2.0 ms | 0 |
+| load, SCHED_FIFO (net 9, source 10) | 1.36 / 1.83 / 1.9 ms | 1.62 / 2.24 / 3.2 ms | 0 |
+| load, SCHED_FIFO, CAP_SYS_NICE copy | 1.35 / 1.82 / 1.9 ms | 1.61 / 2.44 / 3.4 ms | 0 |
+| load, `--no-rt` (run 1) | 7.31 / 15.63 / 17.9 ms | 7.18 / 15.78 / 18.0 ms | 1280 of 1732 |
+| load, `--no-rt` (run 2) | 10.08 / 28.75 / 41.6 ms | 9.81 / 28.66 / 41.5 ms | 1028 of 1687 |
+
+This reproduces the 12-37 ms stalls without RT and removes them with SCHED_FIFO.
+
+- This user already has RLIMIT_RTPRIO 99, so pthread SCHED_FIFO works without CAP_SYS_NICE. swagstreamd now asks
+  for it by default (`--no-rt` turns it off); the VideoPipeline thread already asks for FIFO 10 itself.
+- **Not measured:** the same A/B on the NVENC test-pattern path. The GPU went into NV_ERR_RESET_REQUIRED at
+  19:35 (another agent's realtime Vulkan queue test). vkCreateDevice failed with -3, so it must wait for the reboot.
+
 ## Not done / next
 
 - Real Wi-Fi run Odin ↔ swagstreamd (firewall is now open for 9900-9909/udp): CC + FEC + pacing on the real link.

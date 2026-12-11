@@ -33,6 +33,7 @@ struct SourceConfig {
     // Colour: 0 auto (follow the compositor's HDR state), 1 SDR, 2 HDR (matches swag::ColorMode). HDR is BT.2020
     // PQ Main10 + mastering/CLL SEI, tone-mapped on the host to the client's display volume.
     int color = 1;
+    bool rt = true;  // synthetic source thread: SCHED_FIFO 10 best effort (the VideoPipeline thread does its own)
     float target_max_nits = 0, target_avg_nits = 0, target_min_nits = 0;  // client panel (0 = unknown)
 };
 

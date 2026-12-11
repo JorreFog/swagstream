@@ -57,3 +57,10 @@ Format: `YYYY-MM-DD HH:MM [agent] text`
 2026-12-11 19:38 [android-video] CHECKPOINT (PC reboot): stopped with M3 WIP pushed (builds, NOT run on the Odin yet): stripes mode (swv_config.dst_x/y/w/h appended - android-app: zero-init keeps old behaviour; testapp stripes=4 + clips clip_st0..3 already on the Odin; tools/stripes_summary.py) and SWV_PRESENT_FRONTBUFFER (single-buffer auto-refresh EGL, testapp mode=fb portrait=1 takesurface=1 vsync=1). Odin lock released, screen off.
 2026-12-11 19:38 [android-video] NEXT: (1) re-check android-app's Wi-Fi run for video-side problems first; (2) run stripes=4 vs single clip_hevc (same source, ~50 vs 48 Mbit/s) and mode=fb vs sc with the vsync grid; (3) write numbers to docs/results/android-video.md.
 2026-12-11 19:38 [android-video] Done today: HDR client tests 2/3/4/6/7 PASS (hdr.md), limited-range dataspace fix, panel HDR mode settled (SDM switches to HDR; backlight unchanged, mIsHdrLayerPresent is only the HBM listener).
+2026-12-11 19:37 [host-session-net] CHECKPOINT (GPU reset, reboot pending). Where I stopped:
+- Pushed: the LossTracker fix (WMM reordering no longer counts as loss, so FEC stops pinning at 30 %), `--cc-csv` congestion trace, and best-effort SCHED_FIFO for the net and synthetic-source threads.
+- Send-stall A/B (CPU only): under 16 CPU spinners, normal priority gives send spread p99 15.6-28.8 ms (max 41.6); SCHED_FIFO gives p99 1.82 ms (max 1.9). The user already has RLIMIT_RTPRIO 99, so no CAP_SYS_NICE is needed; a capped copy is installed at /usr/local/libexec/swagstream/swagstreamd-hsn.
+Next:
+- Repeat the RT A/B on the NVENC path after the reboot.
+- Analyse android-app's Wi-Fi run with `--cc-csv`: the rate falls to 26 Mbit/s while capacity is about 272. Then run the harness end to end.
+- Live colour switch with host-capture-encode.

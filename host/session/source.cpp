@@ -1,6 +1,7 @@
 #include "source.h"
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -69,6 +70,7 @@ public:
 
 private:
     void loop() {
+        if (c_.rt) std::fprintf(stderr, "swagstreamd: synthetic source thread: %s\n", set_thread_realtime(10).c_str());
         uint64_t period = 1000000000ull / std::max<uint32_t>(1, c_.fps);
         uint64_t next = now_ns();
         uint64_t rng = 0x9E3779B97F4A7C15ull;
