@@ -1,0 +1,3 @@
+[submodule "android/third_party/opus"]
+	path = android/third_party/opus
+	url = https://github.com/xiph/opus
