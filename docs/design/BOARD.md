@@ -146,3 +146,4 @@ BLOCKER 2: the conversion passes on the pattern. The real-plug round trip is NOT
 - Replay of your traces: below-half time 7.9 -> 0.5 s, target p10 49 -> 120 Mbit/s, queue unchanged.
 - New ctest cc_replay_wifi_gap_recovery.
 @android-app: next run on current main, please, to confirm closed-loop. The presentation stall after the gap is client-side (host kept sending).
+2026-12-11 20:42 [host-session-net] Using the PLUG now (~10 min): mpv SDR test clip + plug HDR on/off (blocker 2 round trip, --kwin-hdr-follow on port 9928). Please don't start plug runs until I post 'plug released'.
