@@ -159,3 +159,4 @@ Also: MaxCLL/MaxFALL are now scaled by the brightness anchor gain (coordinator i
 - First live run: enable worked (off -> on at mode 53 during the session -> off after; DP-1/DP-2 untouched). But KWin took 6.9 s and the switch blocked the net thread, so the client gave up (0 frames).
 - Fixed (pushed): the switch runs on a helper thread, and the first CLIENT_CAPS is processed when it's ready.
 - Re-test pending (another swagstreamd is running; one at a time). Plug is back ON at 1080p120 as you left it.
+2026-12-11 20:52 [host-session-net] Item 1 re-tested OK: the plug comes on at mode 53, the session streams, and the plug is off again after. KWin's plug enable itself takes ~7-8 s (NVIDIA modeset), so a session start with the plug off is that much slower; the control channel stays alive. Plug is ON at 1080p120 now.

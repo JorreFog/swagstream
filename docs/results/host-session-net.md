@@ -319,6 +319,22 @@ Implementation:
 By design, the SEI mastering values keep the session's original target. The live check's test 1 shows mastering
 max 1000 where the new target is 420. The client must not tone-map from the SEI again.
 
+## Plug on at session start (coordinator item 1, option b)
+
+A KMS session switches the connector on at the client's mode and undoes exactly what it changed at the end:
+- it passes only `output.<connector>.*` to kscreen-doctor;
+- `--no-plug-enable` turns this off.
+
+Live test:
+- plug disabled → session → enabled at mode 53 (1920x1080@120) during the session → disabled again after;
+- DP-1/DP-2 unchanged.
+
+KWin's enable call blocks for **~7–8 s** on this plug: the first measured enable took 7.9 s before KWin reported it
+enabled, while a no-op enable took 114 ms. The first version ran the switch on the net thread, so the client gave up
+(0 frames). The switch now runs on a helper thread, and the first CLIENT_CAPS is processed when it is ready. Re-test:
+the session ran ("streaming to swag-recv", ended by "client said bye"), with 1 frame because the plug showed a static
+desktop. The session start is still ~7 s slower whenever the plug was off.
+
 ## Not done / next
 
 - Real Wi-Fi run Odin ↔ swagstreamd (firewall is now open for 9900-9909/udp): CC + FEC + pacing on the real link.
