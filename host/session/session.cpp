@@ -1,0 +1,540 @@
+#include "session.h"
+
+#include <algorithm>
+#include <cinttypes>
+#include <cmath>
+#include <cstring>
+
+namespace swag::host {
+
+
+Session::Session(const ServerOptions& o, LinuxUdp& sock, const SessionKeys& keys, const Id16& client_id,
+                 std::string client_name, const SockAddr& addr)
+    : o_(o),
+      sock_(sock),
+      keys_(keys),
+      client_id_(client_id),
+      client_name_(std::move(client_name)),
+      addr_(addr),
+      tx_(keys.cipher, keys.h2c),
+      rx_(keys.cipher, keys.c2h),
+      cc_([&] {
+          CcConfig c;
+          c.start_kbps = o.start_kbps;
+          c.max_kbps = o.max_kbps;
+          c.min_kbps = std::min<uint32_t>(5000, o.start_kbps);
+          c.fps = o.fps;
+          return c;
+      }()) {
+    created_ = now_us();
+    last_rx_ = created_;
+    if (o_.input) {
+        injector_ = std::make_unique<InputInjector>();
+        injector_->on_rumble = [this](const Rumble& r) {
+            // latest wins; repeat 3x for loss (§7.2)
+            for (int i = 0; i < 3; ++i) queue_ctrl(MsgType::Rumble, r.encode(), false);
+        };
+        applier_ = std::make_unique<InputApplier>([this](const InputRecord& r) { injector_->apply(r); });
+    }
+    if (!o_.csv_path.empty()) {
+        csv_ = std::fopen(o_.csv_path.c_str(), "w");
+        if (csv_)
+            std::fprintf(csv_,
+                         "frame_id,keyframe,ref_delta,bytes,detect_us,capture_done_us,encode_start_us,encode_done_us,"
+                         "first_send_us,last_send_us,target_kbps,pace_mbps,fec_ratio\n");
+    }
+}
+
+Session::~Session() {
+    stop_stream();
+    if (injector_) injector_->reset_all();
+    if (csv_) std::fclose(csv_);
+}
+
+void Session::seal_send(PacketType t, const uint8_t* p, size_t n, int dscp, uint16_t flags) {
+    uint8_t out[2048];
+    if (n + kAeadOverhead > sizeof out) return;
+    OuterHeader h;
+    h.type = t;
+    h.flags = flags;
+    h.session_id = keys_.session_id;
+    h.seq = seq_.fetch_add(1);
+    h.send_ts = ts32(now_us());
+    size_t len = tx_.seal(h, p, n, out);
+    SockAddr to;
+    {
+        std::lock_guard<std::mutex> lk(addr_mu_);
+        to = addr_;
+    }
+    sock_.send(out, len, to, dscp);
+}
+
+void Session::send_control_now(MsgType t, const std::vector<uint8_t>& body) {
+    std::vector<uint8_t> payload;
+    append_control_msg(payload, t, false, 0, body);
+    seal_send(PacketType::Control, payload.data(), payload.size(), dscp::kControl);
+}
+
+void Session::queue_ctrl(MsgType t, std::vector<uint8_t> body, bool reliable) {
+    std::lock_guard<std::mutex> lk(ctrl_mu_);
+    ctrl_.queue(t, std::move(body), reliable);
+}
+
+bool Session::on_packet(const OuterHeader& h, const uint8_t* p, size_t n, const SockAddr& from, uint64_t now) {
+    uint8_t pt[2048];
+    if (n < kAeadOverhead || n - kAeadOverhead > sizeof pt) return false;
+    long len = rx_.open(h, p, n, pt);
+    if (len < 0) return false;
+    if (!replay_.check_and_mark(h.seq)) return true;
+    last_rx_ = now;
+    if (h.type == PacketType::Control && !(h.flags & pflags::kFromInputSocket)) {
+        std::lock_guard<std::mutex> lk(addr_mu_);
+        if (from != addr_) {
+            std::fprintf(stderr, "swagstreamd: client moved %s -> %s\n", addr_.to_string().c_str(),
+                         from.to_string().c_str());
+            addr_ = from;
+        }
+    }
+    switch (h.type) {
+        case PacketType::Control: {
+            std::vector<ControlMsg> msgs;
+            if (parse_control_payload(pt, size_t(len), msgs)) on_control(std::move(msgs), now);
+            break;
+        }
+        case PacketType::Input:
+            if (applier_) applier_->on_payload(pt, size_t(len));
+            break;
+        default:
+            break;
+    }
+    return true;
+}
+
+void Session::on_control(std::vector<ControlMsg>&& raw, uint64_t now) {
+    std::vector<ControlMsg> msgs;
+    {
+        std::lock_guard<std::mutex> lk(ctrl_mu_);
+        msgs = ctrl_.on_receive(std::move(raw));
+    }
+    for (auto& m : msgs) {
+        switch (m.type) {
+            case MsgType::ClientCaps:
+                if (!have_caps_) on_caps(ClientCaps::decode(m.body));
+                break;
+            case MsgType::Start:
+                if (!streaming_) start_stream();
+                break;
+            case MsgType::Bye:
+                ended_ = true;
+                end_reason_ = "client said bye";
+                break;
+            case MsgType::RequestIdr:
+                if (src_) src_->request_keyframe();
+                break;
+            case MsgType::RequestConfig: {
+                auto rc = StreamConfig::decode(m.body);
+                if (rc.bitrate_kbps) {
+                    std::lock_guard<std::mutex> lk(cc_mu_);
+                    cc_.set_max_kbps(std::min(rc.bitrate_kbps, o_.max_kbps));
+                }
+                break;
+            }
+            case MsgType::FrameAck:
+                handle_ack(FrameAck::decode(m.body), now);
+                break;
+            case MsgType::TrainReport: {
+                std::lock_guard<std::mutex> lk(cc_mu_);
+                cc_.on_train(TrainReport::decode(m.body));
+                break;
+            }
+            case MsgType::LossReport: {
+                auto l = LossReport::decode(m.body);
+                last_loss_ = l;
+                std::lock_guard<std::mutex> lk(cc_mu_);
+                cc_.on_loss(l);
+                break;
+            }
+            case MsgType::Nack:
+                handle_nack(decode_nack(m.body));
+                break;
+            case MsgType::ClockPing: {
+                auto p = ClockPing::decode(m.body);
+                ClockPong r;
+                r.ping_id = p.ping_id;
+                r.t1 = p.t1;
+                r.t2 = now;
+                r.t3 = now_us();
+                send_control_now(MsgType::ClockPong, r.encode());
+                break;
+            }
+            case MsgType::ClientStats:
+                last_client_stats_ = ClientStats::decode(m.body);
+                break;
+            default:
+                break;
+        }
+    }
+}
+
+void Session::on_caps(const ClientCaps& c) {
+    caps_ = c;
+    have_caps_ = true;
+    StreamConfig s;
+    s.config_id = 1;
+    s.codec = Codec::Hevc;
+    bool main10 = (c.codec_mask & codecbit::kHevcMain10) != 0;
+    s.bit_depth = (o_.ten_bit && main10) ? 10 : 8;
+    s.width = uint16_t(o_.width ? o_.width : c.want_w ? c.want_w : c.display_w);
+    s.height = uint16_t(o_.height ? o_.height : c.want_h ? c.want_h : c.display_h);
+    if (!s.width || !s.height) s.width = 1920, s.height = 1080;
+    uint32_t fps = o_.fps;
+    if (c.want_fps_mhz) fps = std::min<uint32_t>(fps, (c.want_fps_mhz + 500) / 1000);
+    s.fps_mhz = fps * 1000;
+    uint32_t kbps = o_.start_kbps;
+    if (c.max_bitrate_kbps) kbps = std::min(kbps, c.max_bitrate_kbps);
+    s.bitrate_kbps = kbps;
+    int slices = std::max(1, o_.slices);
+    s.stripe_mode = slices > 1 ? StripeMode::SlicesInAu : StripeMode::WholeFrame;
+    s.stripe_count = uint8_t(o_.subframe ? 0 : slices);
+    s.colour_primaries = 1;
+    s.transfer = 1;
+    s.matrix = 1;
+    s.full_range = 0;
+    s.audio_codec = 1;
+    s.audio_channels = 2;
+    s.audio_frame_samples = 240;
+    s.features = c.features & (feat::kNack | feat::kFrameAckRef | feat::kSlicesInAu | feat::kAudioRedundancy |
+                               feat::kTouch | feat::kPhaseAlign);
+    cfg_ = s;
+    {
+        std::lock_guard<std::mutex> lk(cc_mu_);
+        if (c.max_bitrate_kbps) cc_.set_max_kbps(std::min(c.max_bitrate_kbps, o_.max_kbps));
+        cc_.set_fps(fps);
+    }
+    {
+        std::lock_guard<std::mutex> lk(vid_mu_);
+        pk_.set_max_datagram(std::min<size_t>(c.max_datagram ? c.max_datagram : kDefaultMaxDatagram,
+                                              kDefaultMaxDatagram));
+    }
+    std::fprintf(stderr, "swagstreamd: %s caps: display %ux%u @ %.3f Hz, codecs 0x%x, max %u kbit/s -> %ux%u@%u %u-bit, "
+                         "%d slice(s), start %u kbit/s\n",
+                 client_name_.c_str(), c.display_w, c.display_h, c.refresh_mhz / 1000.0, c.codec_mask,
+                 c.max_bitrate_kbps, s.width, s.height, fps, s.bit_depth, slices, kbps);
+    queue_ctrl(MsgType::StreamConfig, s.encode(), true);
+}
+
+void Session::start_stream() {
+    SourceConfig sc;
+    sc.kind = int(o_.source);
+    sc.connector = o_.connector;
+    sc.width = cfg_.width;
+    sc.height = cfg_.height;
+    sc.fps = cfg_.fps_mhz / 1000;
+    sc.ten_bit = cfg_.bit_depth == 10;
+    sc.slices = std::max(1, o_.slices);
+    sc.subframe = o_.subframe;
+    sc.preset = o_.preset;
+    sc.bitrate_kbps = cfg_.bitrate_kbps;
+    std::string err;
+    src_ = make_source(sc, &err);
+    if (!src_ || !src_->start([this](const SourceSlice& s) { on_slice(s); }, &err)) {
+        std::fprintf(stderr, "swagstreamd: video source failed: %s\n", err.c_str());
+        src_.reset();
+        ended_ = true;
+        end_reason_ = "video source failed: " + err;
+        return;
+    }
+    applied_kbps_ = cfg_.bitrate_kbps;
+    if (injector_ && o_.source == SourceKind::TestPattern) {
+        // Latency harness: pad slot 15's A button drives the test pattern marker (BOARD 18:57 contract).
+        injector_->marker_hook = [this](bool on) {
+            if (src_) src_->set_marker(on);
+        };
+    }
+    std::fprintf(stderr, "swagstreamd: streaming to %s (%s)\n", client_name_.c_str(), src_->describe().c_str());
+    if (o_.audio) {
+        AudioConfig ac;
+        audio_ = AudioCapture::create(ac, [this](const uint8_t* p, size_t n, uint64_t t) { on_audio(p, n, t); }, &err);
+        if (!audio_) std::fprintf(stderr, "swagstreamd: audio disabled: %s\n", err.c_str());
+    }
+    streaming_ = true;
+    stats_window_start_ = now_us();
+}
+
+void Session::stop_stream() {
+    if (audio_) audio_->stop();
+    audio_.reset();
+    if (src_) src_->stop();
+    src_.reset();
+    streaming_ = false;
+}
+
+void Session::on_audio(const uint8_t* p, size_t n, uint64_t t) {
+    std::lock_guard<std::mutex> lk(audio_mu_);
+    AudioPacket a;
+    a.audio_seq = audio_seq_++;
+    a.capture_ts = ts32(t);
+    a.frames.emplace_back(p, p + n);
+    if (!prev_opus_.empty()) a.frames.push_back(prev_opus_);
+    prev_opus_.assign(p, p + n);
+    auto b = a.encode();
+    seal_send(PacketType::Audio, b.data(), b.size(), dscp::kAudio);
+}
+
+void Session::send_stripe(PacketizedStripe& ps, bool) {
+    const size_t pkt = ps.payload_size + kAeadOverhead;
+    double pace_bps;
+    {
+        std::lock_guard<std::mutex> lk(cc_mu_);
+        pace_bps = o_.pace_mbps > 0 ? o_.pace_mbps * 1e6 : double(cc_.pacing_bps());
+    }
+    pace_bps = std::max(pace_bps, 20e6);
+    // Batch so one GSO send covers ~100 µs of link time (fewer syscalls, still paced).
+    size_t nb = size_t(std::clamp(pace_bps * 100e-6 / (8.0 * double(pkt)), 1.0, 40.0));
+    seal_buf_.resize(nb * pkt);
+    SockAddr to;
+    {
+        std::lock_guard<std::mutex> lk(addr_mu_);
+        to = addr_;
+    }
+    size_t i = 0;
+    while (i < ps.count) {
+        size_t n = std::min(nb, ps.count - i);
+        uint64_t t = std::max(now_ns(), pace_next_ns_);
+        wait_until_ns(t);
+        uint32_t ts = ts32(now_us());
+        for (size_t j = 0; j < n; ++j) {
+            OuterHeader h;
+            h.type = PacketType::Video;
+            h.session_id = keys_.session_id;
+            h.seq = seq_.fetch_add(1);
+            h.send_ts = ts;
+            tx_.seal(h, ps.payload(i + j), ps.payload_size, seal_buf_.data() + j * pkt);
+        }
+        sock_.send_run(seal_buf_.data(), pkt, pkt, int(n), to, dscp::kVideo);
+        pace_next_ns_ = t + uint64_t(double(n * (pkt + 28)) * 8.0 / pace_bps * 1e9);
+        i += n;
+    }
+}
+
+void Session::on_slice(const SourceSlice& s) {
+    if (ended_) return;
+    uint64_t t0 = now_us();
+    StripeMeta m;
+    m.frame_id = s.frame_id;
+    m.stripe_id = s.index;
+    m.stripe_count = s.count;
+    m.config_id = cfg_.config_id;
+    m.capture_ts = ts32(s.detect_us);
+    m.ref_delta = s.ref_frame_id ? uint16_t(std::min<uint32_t>(s.frame_id - s.ref_frame_id, 65535)) : 0;
+    m.vflags = (s.keyframe ? vflags::kKeyframe : 0) | (s.last ? vflags::kLastStripe : 0);
+    if (s.keyframe && s.index == 0) m.vflags |= vflags::kParamSets | vflags::kPriority;
+    m.codec = o_.source == SourceKind::Synthetic ? Codec::None : Codec::Hevc;
+    PacketizedStripe ps;
+    double fec;
+    int minp;
+    {
+        std::lock_guard<std::mutex> lk(cc_mu_);
+        fec = o_.fec_ratio >= 0 ? o_.fec_ratio : cc_.fec_ratio();
+        minp = o_.fec_ratio >= 0 ? (o_.fec_ratio > 0 ? 1 : 0) : cc_.min_parity();
+    }
+    {
+        std::lock_guard<std::mutex> lk(vid_mu_);
+        pk_.policy().ratio = fec;
+        pk_.policy().min_parity = minp;
+        pk_.packetize(m, s.data, s.size, ps);
+    }
+    uint64_t first = now_us();
+    send_stripe(ps, false);
+    uint64_t last = now_us();
+    send_us_.add(double(last - t0));
+    std::lock_guard<std::mutex> lk(vid_mu_);
+    auto& f = inflight_[s.frame_id];
+    if (!f.first_send) f.first_send = first;
+    f.last_send = last;
+    f.bytes += uint32_t(s.size);
+    bytes_sent_window_ += ps.count * (ps.payload_size + kAeadOverhead + 28);
+    auto& rep = repair_[s.frame_id];
+    if (rep.size() <= s.index) rep.resize(size_t(s.index) + 1);
+    rep[s.index] = std::move(ps);
+    while (repair_.size() > 4) repair_.erase(repair_.begin());
+    if (s.last) {
+        f.complete_sent = true;
+        frames_sent_++;
+        if (s.keyframe) idr_++;
+        FrameTiming ft;
+        ft.frame_id = s.frame_id;
+        ft.capture = ts32(s.detect_us);
+        ft.capture_done = ts32(s.capture_done_us);
+        ft.encode_start = ts32(s.encode_start_us);
+        ft.encode_end = ts32(s.encode_done_us);
+        ft.first_send = ts32(f.first_send);
+        ft.last_send = ts32(f.last_send);
+        ft.frame_bytes = f.bytes;
+        ft.target_bitrate_kbps = applied_kbps_;
+        f.timing = ft;
+        send_control_now(MsgType::FrameTiming, ft.encode());
+        if (csv_) {
+            double pace;
+            {
+                std::lock_guard<std::mutex> lk2(cc_mu_);
+                pace = o_.pace_mbps > 0 ? o_.pace_mbps : double(cc_.pacing_bps()) / 1e6;
+            }
+            std::fprintf(csv_, "%u,%d,%u,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+                               ",%u,%.1f,%.3f\n",
+                         s.frame_id, s.keyframe ? 1 : 0, m.ref_delta, f.bytes, s.detect_us, s.capture_done_us,
+                         s.encode_start_us, s.encode_done_us, f.first_send, f.last_send, applied_kbps_, pace, fec);
+        }
+        while (inflight_.size() > 256) inflight_.erase(inflight_.begin());
+    }
+}
+
+void Session::handle_ack(const FrameAck& a, uint64_t) {
+    std::vector<std::pair<uint32_t, uint32_t>> lost;
+    {
+        std::lock_guard<std::mutex> lk(vid_mu_);
+        if (have_ack_ && !newer32(a.newest_valid, newest_acked_) && a.newest_valid != newest_acked_) return;
+        auto it = inflight_.find(a.newest_valid);
+        if (it != inflight_.end() && !it->second.acked && it->second.last_send) {
+            double d = double(int64_t(now_us() - it->second.last_send));
+            ack_delay_us_ = 0.9 * ack_delay_us_ + 0.1 * d;
+        }
+        newest_acked_ = a.newest_valid;
+        have_ack_ = true;
+        for (auto& [fid, f] : inflight_) {
+            int32_t d = diff32(a.newest_valid, fid);
+            if (d < 0) break;
+            bool valid = d == 0 || (d <= 32 && ((a.valid_bitmap >> (d - 1)) & 1));
+            if (valid) {
+                f.acked = true;
+            } else if (!f.acked && !f.lost && d > 0) {
+                f.lost = true;
+                if (!lost.empty() && lost.back().second + 1 == fid) lost.back().second = fid;
+                else lost.push_back({fid, fid});
+            }
+        }
+    }
+    if (src_) {
+        for (auto& [a1, b1] : lost) src_->lost(a1, b1);
+        src_->ack(a.newest_valid);
+    }
+}
+
+void Session::check_lost(uint64_t now) {
+    std::vector<uint32_t> lost;
+    {
+        std::lock_guard<std::mutex> lk(vid_mu_);
+        uint64_t deadline = uint64_t(std::max(4000.0, 2.0 * ack_delay_us_ + 2000.0));
+        for (auto& [fid, f] : inflight_) {
+            if (f.acked || f.lost || !f.complete_sent) continue;
+            if (now > f.last_send + deadline) {
+                f.lost = true;
+                lost.push_back(fid);
+            }
+        }
+    }
+    if (src_)
+        for (auto f : lost) src_->lost(f, f);
+}
+
+void Session::handle_nack(const std::vector<NackEntry>& v) {
+    std::vector<std::vector<uint8_t>> resend;
+    {
+        std::lock_guard<std::mutex> lk(vid_mu_);
+        for (auto& e : v) {
+            auto it = repair_.find(e.frame_id);
+            if (it == repair_.end() || e.stripe_id >= it->second.size()) continue;
+            auto& ps = it->second[e.stripe_id];
+            for (int i = 0; i < 64; ++i) {
+                if (!((e.missing >> i) & 1)) continue;
+                long idx = ps.find(e.block_id, uint8_t(i));
+                if (idx < 0) continue;
+                resend.emplace_back(ps.payload(size_t(idx)), ps.payload(size_t(idx)) + ps.payload_size);
+            }
+        }
+    }
+    for (auto& p : resend) seal_send(PacketType::Video, p.data(), p.size(), dscp::kVideo, pflags::kRetransmit);
+    nack_repairs_ += resend.size();
+}
+
+void Session::send_stats(uint64_t now) {
+    HostStats hs;
+    double secs = double(int64_t(now - stats_window_start_)) / 1e6;
+    {
+        std::lock_guard<std::mutex> lk(cc_mu_);
+        hs.target_bitrate_kbps = cc_.target_kbps();
+        hs.est_capacity_kbps = uint32_t(cc_.capacity_kbps());
+        hs.fec_permille = uint16_t(cc_.fec_ratio() * 1000);
+    }
+    {
+        std::lock_guard<std::mutex> lk(vid_mu_);
+        hs.actual_bitrate_kbps = secs > 0 ? uint32_t(double(bytes_sent_window_) * 8 / secs / 1000) : 0;
+        bytes_sent_window_ = 0;
+        hs.frames_sent = uint32_t(frames_sent_);
+        hs.idr_count = uint32_t(idr_);
+    }
+    stats_window_start_ = now;
+    hs.send_us_p50 = uint16_t(std::min(65535.0, send_us_.pct(0.5)));
+    hs.nack_repairs = uint16_t(std::min<uint64_t>(nack_repairs_, 65535));
+    if (src_) {
+        hs.encode_us_p50 = uint16_t(std::min(65535.0, src_->encode_p50_ms() * 1000));
+        hs.encode_us_p99 = uint16_t(std::min(65535.0, src_->encode_p99_ms() * 1000));
+        hs.capture_us_p50 = uint16_t(std::min(65535.0, src_->capture_p50_ms() * 1000));
+    }
+    queue_ctrl(MsgType::HostStats, hs.encode(), false);
+    if (o_.verbose || (now - created_) / 1000000 % 5 == 0) {
+        std::fprintf(stderr,
+                     "swagstreamd: %.0fs sent %u fr (IDR %u) | rate tgt %u act %u cap %u kbit/s | fec %.1f%% | "
+                     "send p50 %u us | nack %u | loss %u/%u burst %u | client fr rx %u dec %u pres %u drop %u, "
+                     "decode p50 %u us\n",
+                     double(now - created_) / 1e6, hs.frames_sent, hs.idr_count, hs.target_bitrate_kbps,
+                     hs.actual_bitrate_kbps, hs.est_capacity_kbps, hs.fec_permille / 10.0, hs.send_us_p50,
+                     hs.nack_repairs, last_loss_.lost_total, last_loss_.rx_total, last_loss_.max_burst,
+                     last_client_stats_.frames_rx, last_client_stats_.frames_decoded,
+                     last_client_stats_.frames_presented, last_client_stats_.frames_dropped,
+                     last_client_stats_.decode_us_p50);
+    }
+}
+
+void Session::tick(uint64_t now) {
+    std::vector<std::vector<uint8_t>> pkts;
+    {
+        std::lock_guard<std::mutex> lk(ctrl_mu_);
+        pkts = ctrl_.collect(now, kDefaultMaxDatagram - kAeadOverhead);
+        if (ctrl_.failed() && !ended_) {
+            ended_ = true;
+            end_reason_ = "control channel lost";
+        }
+    }
+    for (auto& p : pkts) seal_send(PacketType::Control, p.data(), p.size(), dscp::kControl);
+    if (streaming_) {
+        check_lost(now);
+        if (o_.cc && src_) {
+            uint32_t k;
+            {
+                std::lock_guard<std::mutex> lk(cc_mu_);
+                k = cc_.target_kbps();
+            }
+            if (std::abs(double(k) - double(applied_kbps_)) > 0.03 * applied_kbps_) {
+                src_->set_bitrate(k);
+                applied_kbps_ = k;
+            }
+        }
+        if (now >= next_stats_) {
+            send_stats(now);
+            next_stats_ = now + 1'000'000;
+        }
+    }
+    if (injector_) injector_->poll_ff();
+    if (now > last_rx_ + 3'000'000 && !ended_) {
+        ended_ = true;
+        end_reason_ = "client silent for 3 s";
+    }
+}
+
+void Session::bye(ByeReason r) {
+    std::vector<uint8_t> b{uint8_t(r)};
+    for (int i = 0; i < 3; ++i) send_control_now(MsgType::Bye, b);
+}
+
+}  // namespace swag::host

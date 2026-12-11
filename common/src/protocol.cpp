@@ -211,7 +211,7 @@ std::optional<VideoHeader> VideoHeader::decode(const uint8_t* p, size_t n) {
     h.vflags = p[26];
     h.codec = Codec(p[27]);
     if (h.k == 0 || unsigned(h.k) + h.m > kMaxShardsPerBlock || h.shard_index >= unsigned(h.k) + h.m ||
-        h.stripe_count == 0 || h.stripe_id >= h.stripe_count || h.block_count == 0 || h.block_id >= h.block_count)
+        (h.stripe_count != 0 && h.stripe_id >= h.stripe_count) || h.block_count == 0 || h.block_id >= h.block_count)
         return std::nullopt;
     return h;
 }

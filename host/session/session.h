@@ -1,0 +1,118 @@
+// One streaming session on the host (after a successful handshake).
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+
+#include "../audio/audio_capture.h"
+#include "../input/uinput.h"
+#include "../net/udp_linux.h"
+#include "server.h"
+#include "source.h"
+#include "swag/clock.h"
+#include "swag/congestion.h"
+#include "swag/control.h"
+#include "swag/crypto.h"
+#include "swag/input.h"
+#include "swag/stats.h"
+#include "swag/video.h"
+
+namespace swag::host {
+
+class Session {
+public:
+    Session(const ServerOptions& o, LinuxUdp& sock, const SessionKeys& keys, const Id16& client_id,
+            std::string client_name, const SockAddr& addr);
+    ~Session();
+
+    uint32_t id() const { return keys_.session_id; }
+    const Id16& client_id() const { return client_id_; }
+    // Encrypted packet for this session (already matched by session_id). Returns false on auth failure.
+    bool on_packet(const OuterHeader& h, const uint8_t* p, size_t n, const SockAddr& from, uint64_t now);
+    // Periodic work from the net thread (~every ms).
+    void tick(uint64_t now);
+    bool ended() const { return ended_; }
+    std::string end_reason() const { return end_reason_; }
+    void bye(ByeReason r);
+    uint64_t last_rx() const { return last_rx_; }
+
+private:
+    void on_control(std::vector<ControlMsg>&& msgs, uint64_t now);
+    void on_caps(const ClientCaps& c);
+    void start_stream();
+    void stop_stream();
+    void on_slice(const SourceSlice& s);
+    void send_stripe(PacketizedStripe& ps, bool retransmit_flag);
+    void seal_send(PacketType t, const uint8_t* p, size_t n, int dscp, uint16_t flags = 0);
+    void send_control_now(MsgType t, const std::vector<uint8_t>& body);
+    void queue_ctrl(MsgType t, std::vector<uint8_t> body, bool reliable);
+    void handle_ack(const FrameAck& a, uint64_t now);
+    void handle_nack(const std::vector<NackEntry>& v);
+    void check_lost(uint64_t now);
+    void send_stats(uint64_t now);
+    void on_audio(const uint8_t* p, size_t n, uint64_t t);
+
+    const ServerOptions& o_;
+    LinuxUdp& sock_;
+    SessionKeys keys_;
+    Id16 client_id_;
+    std::string client_name_;
+    std::mutex addr_mu_;
+    SockAddr addr_;
+    Aead tx_, rx_;
+    ReplayWindow replay_;
+    std::atomic<uint32_t> seq_{1};
+    std::mutex ctrl_mu_;
+    ControlChannel ctrl_;
+    ClientCaps caps_;
+    StreamConfig cfg_;
+    bool have_caps_ = false;
+    std::atomic<bool> streaming_{false};
+    std::atomic<bool> ended_{false};
+    std::string end_reason_;
+    std::atomic<uint64_t> last_rx_{0};
+
+    // video
+    std::unique_ptr<FrameSource> src_;
+    std::mutex cc_mu_;
+    SftCc cc_;
+    uint32_t applied_kbps_ = 0;
+    std::mutex vid_mu_;  // packetiser, repair buffer, in-flight frames
+    VideoPacketizer pk_;
+    struct InFlight {
+        uint64_t first_send = 0, last_send = 0;
+        uint32_t bytes = 0;
+        bool complete_sent = false, acked = false, lost = false;
+        FrameTiming timing;
+    };
+    std::map<uint32_t, InFlight> inflight_;
+    std::map<uint32_t, std::vector<PacketizedStripe>> repair_;
+    bool have_ack_ = false;
+    uint32_t newest_acked_ = 0;
+    double ack_delay_us_ = 6000;
+    uint64_t pace_next_ns_ = 0;
+    std::vector<uint8_t> seal_buf_;
+
+    // input + audio
+    std::unique_ptr<InputInjector> injector_;
+    std::unique_ptr<InputApplier> applier_;
+    std::unique_ptr<AudioCapture> audio_;
+    uint32_t audio_seq_ = 0;
+    std::vector<uint8_t> prev_opus_;
+    std::mutex audio_mu_;
+
+    // stats
+    uint64_t next_stats_ = 0, frames_sent_ = 0, idr_ = 0, bytes_sent_window_ = 0, nack_repairs_ = 0;
+    uint64_t stats_window_start_ = 0;
+    Percentiles send_us_{2048}, input_lat_us_{2048};
+    ClientStats last_client_stats_;
+    LossReport last_loss_;
+    FILE* csv_ = nullptr;
+    uint64_t created_ = 0;
+};
+
+}  // namespace swag::host

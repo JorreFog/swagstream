@@ -1,0 +1,315 @@
+// swag-recv: PC test client. Discovers, pairs, receives + decrypts + reassembles the stream, writes the
+// elementary stream to a file and prints / logs stats. Uses the same swag::ClientSession as the Android app.
+//
+//   swag-recv discover
+//   swag-recv pair HOST [--pin NNNNNN]
+//   swag-recv stream HOST [--seconds N] [--out file.hevc] [--csv frames.csv] [--bitrate KBPS]
+//                         [--pad-test] [--no-nack] [--size WxH] [--fps N]
+#include <sys/stat.h>
+
+#include <atomic>
+#include <chrono>
+#include <cinttypes>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+
+#include "../session/source.h"
+#include "swag/client_session.h"
+#include "swag/stats.h"
+
+using namespace swag;
+
+static std::string cfg_dir() {
+    const char* x = std::getenv("XDG_CONFIG_HOME");
+    std::string base = x && *x ? x : std::string(std::getenv("HOME") ? std::getenv("HOME") : ".") + "/.config";
+    std::string d = base + "/swag-recv";
+    mkdir(base.c_str(), 0700);
+    mkdir(d.c_str(), 0700);
+    return d;
+}
+
+static ClientIdentity load_identity() {
+    ClientIdentity me;
+    std::string p = cfg_dir() + "/identity";
+    std::ifstream f(p);
+    std::string hex;
+    if (f >> hex && from_hex(hex, me.client_id.data(), 16)) {
+        me.name = "swag-recv";
+        return me;
+    }
+    random_bytes(me.client_id.data(), 16);
+    std::ofstream o(p);
+    o << to_hex(me.client_id.data(), 16) << "\n";
+    chmod(p.c_str(), 0600);
+    me.name = "swag-recv";
+    return me;
+}
+
+static std::map<std::string, PairedHost> load_hosts() {
+    std::map<std::string, PairedHost> m;
+    std::ifstream f(cfg_dir() + "/hosts");
+    std::string line;
+    while (std::getline(f, line)) {
+        std::istringstream is(line);
+        std::string addr, id, key, name;
+        if (!(is >> addr >> id >> key)) continue;
+        std::getline(is, name);
+        PairedHost h;
+        if (!from_hex(id, h.host_id.data(), 16) || !from_hex(key, h.pair_key.data(), 32)) continue;
+        h.name = name.empty() ? name : name.substr(1);
+        m[addr] = h;
+    }
+    return m;
+}
+
+static void save_host(const std::string& addr, const PairedHost& h) {
+    auto m = load_hosts();
+    m[addr] = h;
+    std::string p = cfg_dir() + "/hosts";
+    std::ofstream o(p, std::ios::trunc);
+    for (auto& [a, x] : m)
+        o << a << " " << to_hex(x.host_id.data(), 16) << " " << to_hex(x.pair_key.data(), 32) << " " << x.name
+          << "\n";
+    chmod(p.c_str(), 0600);
+}
+
+static std::atomic<bool> g_stop{false};
+static ClientSession* g_sess = nullptr;
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::fprintf(stderr, "usage: swag-recv discover | pair HOST [--pin N] | stream HOST [options]\n");
+        return 2;
+    }
+    crypto_init();
+    std::string cmd = argv[1];
+    auto me = load_identity();
+
+    if (cmd == "discover") {
+        discover_hosts(me.client_id, 3000, [](const DiscoveryAnnounce& a, const SockAddr& from) {
+            std::printf("%s  '%s'  id %s  port %u  %s\n", from.to_string().c_str(), a.name.c_str(),
+                        to_hex(a.host_id.data(), 16).c_str(), a.media_port, a.paired ? "paired" : "not paired");
+        });
+        return 0;
+    }
+    if (argc < 3) return 2;
+    std::string host = argv[2];
+    uint16_t port = kDefaultMediaPort;
+    if (auto c = host.rfind(':'); c != std::string::npos) {
+        port = uint16_t(std::stoi(host.substr(c + 1)));
+        host = host.substr(0, c);
+    }
+    SockAddr addr;
+    if (!SockAddr::parse(host, port, addr)) {
+        std::fprintf(stderr, "cannot resolve %s\n", host.c_str());
+        return 1;
+    }
+
+    if (cmd == "pair") {
+        std::string pin;
+        for (int i = 3; i < argc; ++i)
+            if (!std::strcmp(argv[i], "--pin") && i + 1 < argc) pin = argv[++i];
+        std::string err;
+        auto ph = pair_with_host(addr, me,
+                                 [&] {
+                                     if (!pin.empty()) return pin;
+                                     std::fprintf(stderr, "PIN shown on the host: ");
+                                     std::string s;
+                                     std::getline(std::cin, s);
+                                     return s;
+                                 },
+                                 &err);
+        if (!ph) {
+            std::fprintf(stderr, "pairing failed: %s\n", err.c_str());
+            return 1;
+        }
+        save_host(host, *ph);
+        std::printf("paired with '%s' (host id %s)\n", ph->name.c_str(), to_hex(ph->host_id.data(), 16).c_str());
+        return 0;
+    }
+    if (cmd != "stream") return 2;
+
+    double seconds = 0;
+    std::string out_path, csv_path;
+    uint32_t bitrate = 0, fps = 0, w = 0, h = 0;
+    bool pad_test = false, nack = true;
+    for (int i = 3; i < argc; ++i) {
+        std::string a = argv[i];
+        auto next = [&]() { return std::string(i + 1 < argc ? argv[++i] : ""); };
+        if (a == "--seconds") seconds = std::stod(next());
+        else if (a == "--out") out_path = next();
+        else if (a == "--csv") csv_path = next();
+        else if (a == "--bitrate") bitrate = uint32_t(std::stoul(next()));
+        else if (a == "--fps") fps = uint32_t(std::stoul(next()));
+        else if (a == "--size") sscanf(next().c_str(), "%ux%u", &w, &h);
+        else if (a == "--pad-test") pad_test = true;
+        else if (a == "--no-nack") nack = false;
+    }
+    auto hosts = load_hosts();
+    if (!hosts.count(host)) {
+        std::fprintf(stderr, "not paired with %s: run `swag-recv pair %s` first\n", host.c_str(), host.c_str());
+        return 1;
+    }
+
+    FILE* out = out_path.empty() ? nullptr : std::fopen(out_path.c_str(), "wb");
+    FILE* csv = csv_path.empty() ? nullptr : std::fopen(csv_path.c_str(), "w");
+    if (csv)
+        std::fprintf(csv, "frame_id,bytes,keyframe,ref_delta,capture_host_us,first_rx_us,last_rx_us,complete_us,"
+                          "clock_offset_us,capture_to_complete_us,net_spread_us,synthetic_ok\n");
+
+    std::mutex mu;
+    struct Window {
+        uint64_t frames = 0, bytes = 0, synth_bad = 0, keyframes = 0;
+        Percentiles lat{8192}, spread{8192};
+    } win, total;
+    total.lat = Percentiles(1 << 20);
+    total.spread = Percentiles(1 << 20);
+    uint64_t synth_ok_total = 0, synth_bad_total = 0;
+
+    ClientSession::Options so;
+    so.host = addr;
+    so.me = me;
+    so.paired = hosts[host];
+    so.caps.display_w = uint16_t(w ? w : 1920);
+    so.caps.display_h = uint16_t(h ? h : 1080);
+    so.caps.refresh_mhz = (fps ? fps : 120) * 1000;
+    so.caps.want_fps_mhz = fps * 1000;
+    so.caps.max_bitrate_kbps = bitrate;
+    so.caps.codec_mask = codecbit::kHevcMain | codecbit::kHevcMain10 | codecbit::kAv1Main10;
+    so.caps.features = feat::kNack | feat::kFrameAckRef | feat::kSlicesInAu | feat::kAudioRedundancy;
+    so.nack = nack;
+    std::atomic<uint64_t> audio_pkts{0};
+    ClientSession::Callbacks cb;
+    ClientSession* sp = nullptr;
+    cb.on_config = [&](const StreamConfig& c) {
+        std::fprintf(stderr, "config %u: codec %u %ux%u @ %.2f fps, %u-bit, %u kbit/s, stripes %u (mode %u)\n",
+                     c.config_id, unsigned(c.codec), c.width, c.height, c.fps_mhz / 1000.0, c.bit_depth,
+                     c.bitrate_kbps, c.stripe_count, unsigned(c.stripe_mode));
+    };
+    cb.on_frame = [&](const CompletedFrame& f) {
+        double off = sp ? sp->clock_offset_us() : 0;  // host - client
+        int32_t lat = diff32(uint32_t(int64_t(f.complete_us) + int64_t(off)), f.capture_ts);
+        bool synth = false, ok = true;
+        if (f.codec == Codec::None) {  // synthetic: walk the slices
+            synth = true;
+            size_t o = 0;
+            while (o + 16 <= f.size) {
+                uint32_t len = ld32(f.data + o + 8);
+                uint32_t fid = 0;
+                if (len < 16 || o + len > f.size || !host::verify_synthetic(f.data + o, len, &fid) ||
+                    fid != f.frame_id) {
+                    ok = false;
+                    break;
+                }
+                o += len;
+            }
+            ok = ok && o == f.size;
+        }
+        std::lock_guard<std::mutex> lk(mu);
+        if (out) std::fwrite(f.data, 1, f.size, out);
+        for (Window* wnd : {&win, &total}) {
+            wnd->frames++;
+            wnd->bytes += f.size;
+            wnd->keyframes += (f.vflags & vflags::kKeyframe) ? 1 : 0;
+            wnd->lat.add(lat);
+            wnd->spread.add(double(f.last_rx_us - f.first_rx_us));
+            if (synth && !ok) wnd->synth_bad++;
+        }
+        if (synth) (ok ? synth_ok_total : synth_bad_total)++;
+        if (csv)
+            std::fprintf(csv, "%u,%zu,%d,%u,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%.0f,%d,%" PRIu64 ",%d\n",
+                         f.frame_id, f.size, (f.vflags & vflags::kKeyframe) ? 1 : 0, f.ref_delta, f.capture_ts,
+                         f.first_rx_us, f.last_rx_us, f.complete_us, off, lat, f.last_rx_us - f.first_rx_us,
+                         synth ? (ok ? 1 : 0) : -1);
+    };
+    cb.on_audio = [&](const AudioPacket&, uint64_t) { audio_pkts++; };
+    cb.on_state = [](ClientSession::State s, const std::string& m) {
+        std::fprintf(stderr, "state %d: %s\n", int(s), m.c_str());
+    };
+    HostStats last_hs;
+    cb.on_host_stats = [&](const HostStats& h) {
+        std::lock_guard<std::mutex> lk(mu);
+        last_hs = h;
+    };
+    cb.client_stats = [&] {
+        ClientStats cs;
+        auto v = sp ? sp->video_stats() : ReassemblerStats{};
+        cs.frames_rx = uint32_t(v.frames_valid);
+        cs.frames_decoded = uint32_t(v.frames_valid);
+        cs.frames_presented = uint32_t(v.frames_valid);
+        cs.frames_dropped = uint32_t(v.frames_lost);
+        return cs;
+    };
+    ClientSession sess(so, cb);
+    sp = &sess;
+    g_sess = &sess;
+    struct sigaction sa{};
+    sa.sa_handler = [](int) {
+        g_stop = true;
+        if (g_sess) g_sess->stop();
+    };
+    sigaction(SIGINT, &sa, nullptr);
+    sigaction(SIGTERM, &sa, nullptr);
+
+    std::thread runner([&] { sess.run(); });
+    auto t0 = std::chrono::steady_clock::now();
+    auto last = t0;
+    uint8_t pad_n = 0;
+    auto next_pad = t0;
+    while (!g_stop) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        auto now = std::chrono::steady_clock::now();
+        if (sess.state() == ClientSession::State::Failed || sess.state() == ClientSession::State::Closed) break;
+        if (pad_test && now >= next_pad && sess.state() == ClientSession::State::Streaming) {
+            GamepadState g;
+            g.type = PadType::Xbox;
+            g.buttons = (pad_n & 1) ? btn::A : 0;
+            g.lx = int16_t((pad_n % 4) * 8000);
+            sess.send_gamepad(0, g);
+            ++pad_n;
+            next_pad = now + std::chrono::milliseconds(250);
+        }
+        double el = std::chrono::duration<double>(now - t0).count();
+        if (std::chrono::duration<double>(now - last).count() >= 1.0) {
+            double dt = std::chrono::duration<double>(now - last).count();
+            last = now;
+            auto v = sess.video_stats();
+            std::lock_guard<std::mutex> lk(mu);
+            std::printf("%5.1fs %6.1f fps %7.1f Mbit/s | cap->complete p50 %.2f p99 %.2f ms | spread p50 %.2f ms | "
+                        "valid %" PRIu64 " lost %" PRIu64 " fec %" PRIu64 " | pkts lost %u | rtt %.2f ms off %.0f us"
+                        " | host tgt %u cap %u kbit/s fec %.1f%% | audio %" PRIu64 "%s\n",
+                        el, double(win.frames) / dt, double(win.bytes) * 8 / dt / 1e6, win.lat.pct(0.5) / 1000,
+                        win.lat.pct(0.99) / 1000, win.spread.pct(0.5) / 1000, v.frames_valid, v.frames_lost,
+                        v.frames_fec_recovered, sess.lost_packets(), sess.rtt_us() / 1000, sess.clock_offset_us(),
+                        last_hs.target_bitrate_kbps, last_hs.est_capacity_kbps, last_hs.fec_permille / 10.0,
+                        uint64_t(audio_pkts), win.synth_bad ? "  SYNTHETIC CORRUPT!" : "");
+            std::fflush(stdout);
+            win.frames = win.bytes = win.synth_bad = win.keyframes = 0;
+            win.lat.clear();
+            win.spread.clear();
+        }
+        if (seconds > 0 && el >= seconds) break;
+    }
+    sess.stop();
+    runner.join();
+    auto v = sess.video_stats();
+    std::printf("TOTAL frames %" PRIu64 " (keyframes %" PRIu64 "), lost %" PRIu64 ", fec-recovered %" PRIu64
+                ", shards rebuilt %" PRIu64 ", late pkts %" PRIu64 ", auth failures %" PRIu64
+                " | capture->complete p50 %.2f p95 %.2f p99 %.2f ms | synthetic ok %" PRIu64 " bad %" PRIu64
+                " | audio pkts %" PRIu64 "\n",
+                total.frames, total.keyframes, v.frames_lost, v.frames_fec_recovered, v.shards_recovered,
+                v.late_packets, sess.auth_failures(), total.lat.pct(0.5) / 1000, total.lat.pct(0.95) / 1000,
+                total.lat.pct(0.99) / 1000, synth_ok_total, synth_bad_total, uint64_t(audio_pkts));
+    if (out) std::fclose(out);
+    if (csv) std::fclose(csv);
+    return synth_bad_total ? 3 : 0;
+}

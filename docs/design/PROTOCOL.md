@@ -192,8 +192,7 @@ A **frame** (`frame_id`, u32, +1 per encoded frame, never reused in a session) i
 (`stripe_id` < `stripe_count`, see `STREAM_CONFIG.stripe_mode`): independent decode units (column stripes, each
 its own decoder) or slices of one access unit (client concatenates them in order before decoding).
 A stripe's bytes are cut into one or more **FEC blocks**; each block = `k` data shards + `m` parity shards,
-`k + m ≤ 255`, all shards of a block the same size `S`. The data shards of block *b* hold bytes
-`[b·Bmax, ...)` of the stripe; the last data shard is zero-padded. Parity: systematic Reed-Solomon over GF(2^8)
+`k + m ≤ 255`, all shards of a block the same size `S` (see §6.2 for the offsets). Parity: systematic Reed-Solomon over GF(2^8)
 (Cauchy matrix, the `cm256` construction): any `k` of the `k + m` shards rebuild the block.
 The bitstream is Annex B with parameter sets in band (repeated in every IDR).
 
@@ -203,7 +202,7 @@ The bitstream is Annex B with parameter sets in band (repeated in every IDR).
 |---|---|---|---|
 | 0 | u32 | `frame_id` | |
 | 4 | u8 | `stripe_id` | |
-| 5 | u8 | `stripe_count` | |
+| 5 | u8 | `stripe_count` | 0 = not known yet (sub-frame readback): the stripe flagged `LAST_STRIPE` ends the frame |
 | 6 | u8 | `block_id` | FEC block within the stripe |
 | 7 | u8 | `block_count` | blocks in this stripe |
 | 8 | u8 | `shard_index` | `< k` data, `≥ k` parity |
@@ -219,6 +218,10 @@ The bitstream is Annex B with parameter sets in band (repeated in every IDR).
 | 28 | S bytes | `shard` | data or parity shard |
 
 Header = 28 B, so with the 32 B of AEAD framing the max shard is `max_datagram − 60` (1412 B at 1472).
+
+Block layout inside a stripe: every block except the last carries exactly `k·S` bytes (no padding), so the byte
+offset of block *b* is `b · block_bytes` for *b* < `block_count − 1`, and `stripe_bytes − block_bytes` for the
+last block (which holds the remainder; its last data shard is zero-padded).
 
 ### 6.3 Sender rules
 
@@ -239,9 +242,11 @@ Header = 28 B, so with the 32 B of AEAD framing the max shard is `max_datagram �
   complete when all its blocks are; a frame when all stripes are.
 - A frame is **valid** if it is complete and (`ref_delta == 0` or frame `frame_id − ref_delta` is valid).
   Only valid frames go to the decoder; this is the ACK-based reference contract (03 §4.3).
-- Send `FRAME_ACK` the moment a frame becomes valid (§7.2). Speculative loss: as soon as a block can no longer be
-  completed (too many shards missing after the stripe's last shard + 1 ms, or a later frame started), report it
-  in `LOSS_REPORT`/`NACK` without waiting for the next frame.
+- Send `FRAME_ACK` the moment a frame becomes valid (§7.2). Loss detection is time based (RACK style): a block is
+  overdue when packets whose `send_ts` is more than ~300 µs newer than the block's newest shard have arrived, or
+  when nothing arrived for the frame for 1.5 ms; then `NACK` the missing shards right away (only as many as
+  needed to reach `k`), at most once per 4 ms per block. Retransmitted shards (`RETRANSMIT` flag) are left out of
+  `TRAIN_REPORT` timing.
 - Stale frames: if frame *n+1* is valid before *n*, drop *n* (latest-frame-wins).
 
 ## 7. Control (type 0x23)

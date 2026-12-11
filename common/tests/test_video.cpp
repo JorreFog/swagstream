@@ -229,3 +229,28 @@ TEST(fec_and_packetize_throughput) {
     std::printf("  reassemble + FEC-recover 2 shards of that stripe: %.1f us\n", us2);
     CHECK(done == 1000);
 }
+
+TEST(open_stripe_count_subframe) {
+    // Sub-frame readback: the host does not know the slice count until the last slice (stripe_count = 0).
+    VideoPacketizer p(1472);
+    Harness h;
+    uint64_t now = 0;
+    std::vector<uint8_t> all;
+    std::vector<PacketizedStripe> ps(3);
+    for (int s = 0; s < 3; ++s) {
+        auto d = rand_bytes(3000 + size_t(s) * 500, uint32_t(10 + s));
+        all.insert(all.end(), d.begin(), d.end());
+        StripeMeta m;
+        m.frame_id = 3;
+        m.stripe_id = uint8_t(s);
+        m.stripe_count = 0;
+        if (s == 2) m.vflags = vflags::kLastStripe;
+        p.packetize(m, d.data(), d.size(), ps[size_t(s)]);
+    }
+    feed(h, ps[0], now);
+    feed(h, ps[2], now);  // last arrives before the middle one
+    CHECK(h.frames.empty());
+    feed(h, ps[1], now);
+    REQUIRE(h.frames.size() == 1);
+    CHECK(h.frames[0].second == all);
+}

@@ -159,8 +159,8 @@ void VideoReassembler::on_packet(const OuterHeader& oh, const uint8_t* p, size_t
     auto [it, created] = frames_.try_emplace(fid);
     Frame& f = it->second;
     if (created) {
-        f.stripe_count = vh->stripe_count;
-        f.stripes.resize(vh->stripe_count);
+        f.stripe_count = vh->stripe_count;  // 0 = open: known when the LAST_STRIPE stripe shows up
+        f.stripes.resize(std::max<size_t>(vh->stripe_count, size_t(vh->stripe_id) + 1));
         f.config_id = vh->config_id;
         f.ref_delta = vh->ref_delta;
         f.vflags = vh->vflags & ~vflags::kLastStripe;
@@ -173,10 +173,19 @@ void VideoReassembler::on_packet(const OuterHeader& oh, const uint8_t* p, size_t
         ++st_.late_packets;
         return;
     }
-    if (vh->stripe_count != f.stripe_count) {
+    if (vh->stripe_count != 0 && f.stripe_count != 0 && vh->stripe_count != f.stripe_count) {
         ++st_.bad;
         return;
     }
+    if (f.stripe_count == 0) {
+        if (vh->stripe_count) f.stripe_count = vh->stripe_count;
+        else if (vh->vflags & vflags::kLastStripe) f.stripe_count = uint8_t(vh->stripe_id + 1);
+    }
+    if (f.stripe_count && vh->stripe_id >= f.stripe_count) {
+        ++st_.bad;
+        return;
+    }
+    if (f.stripes.size() <= vh->stripe_id) f.stripes.resize(size_t(vh->stripe_id) + 1);
     Stripe& s = f.stripes[vh->stripe_id];
     if (!s.seen) {
         s.seen = true;
@@ -232,8 +241,10 @@ void VideoReassembler::on_packet(const OuterHeader& oh, const uint8_t* p, size_t
     if (b.count >= b.k) {
         finish_block(f, s, vh->block_id, b);
         if (s.complete && !s.delivered) on_stripe_complete(fid, f, vh->stripe_id);
-        if (f.complete) try_validate(fid, f, now);
     }
+    if (!f.complete && f.stripe_count && f.stripes_complete == f.stripe_count && f.stripes.size() == f.stripe_count)
+        f.complete = true;
+    if (f.complete) try_validate(fid, f, now);
 }
 
 void VideoReassembler::finish_block(Frame& f, Stripe& s, uint8_t block_id, Block& b) {
@@ -263,8 +274,8 @@ void VideoReassembler::finish_block(Frame& f, Stripe& s, uint8_t block_id, Block
     if (s.blocks_complete == s.block_count) {
         s.complete = true;
         f.stripes_complete++;
-        if (f.stripes_complete == f.stripe_count) f.complete = true;
     }
+    if (f.stripe_count && f.stripes_complete == f.stripe_count && f.stripes.size() == f.stripe_count) f.complete = true;
 }
 
 void VideoReassembler::on_stripe_complete(uint32_t fid, Frame& f, uint8_t sid) {
