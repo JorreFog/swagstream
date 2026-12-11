@@ -323,8 +323,13 @@ control packet until a newer one exists.
 | 40 | u8 | `hdr_pref` (user setting: 0 auto, 1 on, 2 off) ‖ +41 u8 reserved |
 | 42 | u16 | `panel_max_avg_nits` (`getDesiredMaxAverageLuminance()`) |
 | 44 | 8 × u16 | `panel_primaries`: display gamut R, G, B, white as (x, y) in 0.00002 units (0 = unknown → host assumes P3-D65) |
+| 60 | u16 | `hdr_sdr_white_pq_nits`: PQ level the client shows as bright as the user's SDR white (0 = unknown) |
+| 62 | u16 | `hdr_peak_pq_nits`: PQ peak to map highlights to (0 = unknown) |
 
 Offsets 40+ were added for HDR (2026-12-11); a client that stops at 40 B decodes as "pref auto, no gamut".
+Offsets 60/62 (HDR display target) are optional: a 60 B body decodes as 0 = today's behaviour. When the client
+re-sends CLIENT_CAPS with new values, the host applies them like DISPLAY_LUMINANCE (§7.3.2): live, no IDR, and again
+after a video restart.
 
 **STREAM_CONFIG** body:
 

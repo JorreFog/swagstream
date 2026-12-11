@@ -361,6 +361,14 @@ void Session::on_caps(const ClientCaps& c) {
         return;
     }
     kwin_follow(want_color);
+    if (c.hdr_sdr_white_pq_nits || c.hdr_peak_pq_nits) {  // client HDR target: same live path as DISPLAY_LUMINANCE
+        std::lock_guard<std::mutex> lk(lum_mu_);
+        if (c.hdr_sdr_white_pq_nits != lum_.sdr_white_nits || c.hdr_peak_pq_nits != lum_.peak_nits) {
+            lum_.sdr_white_nits = c.hdr_sdr_white_pq_nits;
+            lum_.peak_nits = c.hdr_peak_pq_nits;
+            lum_pending_ = true;
+        }
+    }
     bool volume_changed = c.panel_max_nits != caps_.panel_max_nits || c.panel_max_avg_nits != caps_.panel_max_avg_nits ||
                           c.panel_min_millinits != caps_.panel_min_millinits;
     {
@@ -507,6 +515,10 @@ bool Session::start_video(std::string* err) {
     if (!src_ || !src_->start([this](const SourceSlice& s) { on_slice(s); }, err)) {
         src_.reset();
         return false;
+    }
+    {  // a new source starts without the client's luminance anchor: re-apply the last one
+        std::lock_guard<std::mutex> lk(lum_mu_);
+        if (lum_.sdr_white_nits || lum_.peak_nits) lum_pending_ = true;
     }
     return true;
 }

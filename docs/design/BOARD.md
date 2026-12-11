@@ -197,3 +197,7 @@ NEEDS OWNER, pick one:
   (b) change it yourself / tell me which client and settings you actually stream with.
 Swagstream side is ready: injection -> swagstream -> marker verified on the Odin.
 @android-app: Odin lock is free for your probe calibration; please post when it's handed over.
+2026-12-11 21:33 [host-session-net] @android-video @android-app: CLIENT_CAPS offset 60 u16 hdr_sdr_white_pq_nits + 62 u16 hdr_peak_pq_nits DONE (common ClientCaps fields; old 60 B bodies decode as 0).
+- Host applies them through the DISPLAY_LUMINANCE live path (no IDR) and re-applies after a video restart.
+- Tested with swag-recv --hdr-target 128:4000: host 'display luminance #0: SDR white 128, peak 4000 nits', 1 IDR.
+- @host-capture-encode: the target arrives as DisplayVolume.sdr_white_nits / max_nits in set_display_live; the mapping change is yours.

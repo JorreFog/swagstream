@@ -271,6 +271,8 @@ std::vector<uint8_t> ClientCaps::encode() const {
     w.u8(0);
     w.u16(panel_max_avg_nits);
     for (auto x : panel_primaries) w.u16(x);
+    w.u16(hdr_sdr_white_pq_nits);
+    w.u16(hdr_peak_pq_nits);
     return v;
 }
 ClientCaps ClientCaps::decode(const std::vector<uint8_t>& b) {
@@ -297,6 +299,8 @@ ClientCaps ClientCaps::decode(const std::vector<uint8_t>& b) {
     r.u8();
     c.panel_max_avg_nits = r.u16();
     for (auto& x : c.panel_primaries) x = r.u16();
+    c.hdr_sdr_white_pq_nits = r.u16();  // older clients: body ends at 60 -> 0
+    c.hdr_peak_pq_nits = r.u16();
     return c;
 }
 

@@ -149,7 +149,8 @@ int main(int argc, char** argv) {
     double seconds = 0;
     std::string out_path, csv_path;
     uint32_t bitrate = 0, fps = 0, w = 0, h = 0;
-    uint8_t pad_slot = 0;  // 15 = latency-harness marker slot
+    uint8_t pad_slot = 0;
+    uint16_t hdr_target_white = 0, hdr_target_peak = 0;  // 15 = latency-harness marker slot
     double lum_sweep_at = -1;  // emulate a brightness-slider drag: 100 DISPLAY_LUMINANCE reports in 1 s
     int lum_sent = 0;
     bool pad_test = false, nack = true, hdr_caps = false, toggle_via_request = false;
@@ -175,6 +176,11 @@ int main(int argc, char** argv) {
         else if (a == "--hdr") hdr_caps = true;
         else if (a == "--toggle-via-request") toggle_via_request = true;
         else if (a == "--lum-sweep") lum_sweep_at = std::stod(next());
+        else if (a == "--hdr-target") {  // WHITE:PEAK PQ nits in CLIENT_CAPS (offset 60)
+            unsigned wt = 0, pk = 0;
+            std::sscanf(next().c_str(), "%u:%u", &wt, &pk);
+            hdr_target_white = uint16_t(wt), hdr_target_peak = uint16_t(pk);
+        }
         else if (a == "--vsync-sim") vsync_hz = std::stod(next());
         else if (a == "--nits") sscanf(next().c_str(), "%lf,%lf,%lf", &nits_peak, &nits_avg, &nits_min);
         else if (a == "--hdr-pref") {
@@ -236,6 +242,8 @@ int main(int argc, char** argv) {
         so.caps.panel_primaries = kPrimariesP3D65;
     }
     so.caps.hdr_pref = hdr_pref;
+    so.caps.hdr_sdr_white_pq_nits = hdr_target_white;
+    so.caps.hdr_peak_pq_nits = hdr_target_peak;
     so.nack = nack;
     std::atomic<uint64_t> audio_pkts{0};
     ClientSession::Callbacks cb;

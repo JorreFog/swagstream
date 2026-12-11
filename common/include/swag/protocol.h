@@ -282,6 +282,10 @@ struct ClientCaps {
     HdrPref hdr_pref = HdrPref::Auto;            // user setting on the client
     uint16_t panel_max_avg_nits = 0;             // max frame-average luminance
     Chromaticities panel_primaries{};            // display gamut (R, G, B, W), 0 = unknown
+    // HDR display target (offset 60, appended 2026-12; 0 = unknown -> host default). PQ level that the client shows
+    // as bright as the user's SDR white, and the PQ peak to map to. Re-sent with update_caps() when they change;
+    // the host applies them like DISPLAY_LUMINANCE (live, no IDR).
+    uint16_t hdr_sdr_white_pq_nits = 0, hdr_peak_pq_nits = 0;
     std::vector<uint8_t> encode() const;
     static ClientCaps decode(const std::vector<uint8_t>& b);
 };

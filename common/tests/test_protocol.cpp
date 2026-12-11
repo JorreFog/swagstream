@@ -145,6 +145,16 @@ TEST(hdr_caps_config_metadata_roundtrip) {
     b.resize(40);
     auto old = ClientCaps::decode(b);
     CHECK(old.hdr == 3 && old.panel_max_avg_nits == 0 && old.hdr_pref == HdrPref::Auto && old.panel_primaries[0] == 0);
+    // HDR display target at offset 60; a client from before it (60 B) decodes as 0 = unknown.
+    c.hdr_sdr_white_pq_nits = 128;
+    c.hdr_peak_pq_nits = 4000;
+    auto t = c.encode();
+    CHECK(t.size() == 64 && t[60] == 128 && t[61] == 0);
+    auto dt = ClientCaps::decode(t);
+    CHECK(dt.hdr_sdr_white_pq_nits == 128 && dt.hdr_peak_pq_nits == 4000 && dt.panel_primaries == kPrimariesP3D65);
+    t.resize(60);
+    auto t60 = ClientCaps::decode(t);
+    CHECK(t60.hdr_sdr_white_pq_nits == 0 && t60.hdr_peak_pq_nits == 0 && t60.panel_primaries == kPrimariesP3D65);
 
     MasteringDisplay md;
     md.prim = kPrimariesBt2020;
