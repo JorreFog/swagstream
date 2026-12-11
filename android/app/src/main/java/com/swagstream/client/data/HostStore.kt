@@ -16,6 +16,9 @@ data class Host(
     val pairKey: String = "",
     val lastSeenMs: Long = 0,
 ) {
+    /** from discovery: the host already knows this client_id (not persisted) */
+    var hostSaysPaired: Boolean = false
+
     val key get() = if (hostId.isNotEmpty()) hostId else "$address:$port"
 
     fun toJson(): JSONObject = JSONObject()

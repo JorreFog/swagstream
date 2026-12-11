@@ -1,5 +1,7 @@
 package com.swagstream.client
 
+import android.view.Surface
+
 /** All JNI entry points into libswagclient.so (cpp/jni/). */
 object NativeBridge {
     @Volatile var loaded = false
@@ -13,4 +15,43 @@ object NativeBridge {
     }
 
     @JvmStatic external fun nativeBuildInfo(): String
+    @JvmStatic external fun lastError(): String
+
+    // ---- pairing (PROTOCOL §4) ----
+    /** Sends PAIR_START, waits for PAIR_CHALLENGE (blocking, ~5 s max). Returns a handle or 0. */
+    @JvmStatic external fun pairStart(address: String, port: Int, clientId: ByteArray, name: String): Long
+    /** Runs CPace with the PIN. Returns "ok:<hostIdHex>:<pairKeyHex>" or "err:<reason>". Frees the handle. */
+    @JvmStatic external fun pairFinish(handle: Long, pin: String): String
+    @JvmStatic external fun pairCancel(handle: Long)
+
+    // ---- session ----
+    /** Handshake + CLIENT_CAPS; returns a session handle or 0 (see lastError). Blocking. */
+    @JvmStatic external fun sessionConnect(
+        address: String, port: Int, clientId: ByteArray, hostId: ByteArray, pairKey: ByteArray,
+        caps: IntArray,
+    ): Long
+    @JvmStatic external fun sessionSetSurface(session: Long, surface: Surface?)
+    @JvmStatic external fun sessionStart(session: Long): Boolean
+    @JvmStatic external fun sessionStop(session: Long)
+    /** One-line stats for the overlay (cheap, call <= 2 Hz). */
+    @JvmStatic external fun sessionStatsLine(session: Long): String
+    /** Session state: 0 connecting, 1 streaming, 2 reconnecting, 3 ended; plus ms since the last frame changed. */
+    @JvmStatic external fun sessionState(session: Long, out: LongArray)
+    @JvmStatic external fun sessionDumpCsv(session: Long, dir: String): Boolean
+
+    // ---- input (PROTOCOL §8); every call sends immediately from the calling thread ----
+    @JvmStatic external fun sendGamepad(
+        session: Long, index: Int, padType: Int, buttons: Int,
+        lx: Int, ly: Int, rx: Int, ry: Int, lt: Int, rt: Int, eventTimeNanos: Long,
+    )
+    @JvmStatic external fun sendMouse(session: Long, dx: Int, dy: Int, buttons: Int, wheelV: Int, wheelH: Int,
+                                      absValid: Boolean, absX: Int, absY: Int, eventTimeNanos: Long)
+    @JvmStatic external fun sendKeyboard(session: Long, linuxKey: Int, down: Boolean, eventTimeNanos: Long)
+    /** contacts = [id, x, y, pressure] * n, x/y/pressure 0..65535 */
+    @JvmStatic external fun sendTouch(session: Long, contacts: IntArray, count: Int, eventTimeNanos: Long)
+
+    // ---- latency harness (03 §7.2) ----
+    /** Inject a synthetic gamepad A toggle every [periodMs] (jittered) through the real input path; 0 stops. */
+    @JvmStatic external fun harnessStart(session: Long, periodMs: Int, count: Int): Boolean
+    @JvmStatic external fun harnessStop(session: Long)
 }
