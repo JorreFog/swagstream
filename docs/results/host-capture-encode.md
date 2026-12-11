@@ -368,7 +368,7 @@ Tools: `swag-kmsprobe HDMI-A-1 2` (fb-change intervals on the plug primary plane
 - `journalctl --user -b | grep -i kwin`: 0 lines matching vblank/pageflip/timeout.
 - The kernel log has only nvidia-drm "Infoframe changed" lines from the HDR toggles.
 - So there are no flip timeouts. The ~33 ms looks like FIFO release waiting about 2 extra refresh cycles on the direct-scanout path, a pacing problem rather than a hang.
-- **vblank=1 is the prime suspect but NOT proven.** It is the only driver change since the reboot, and VRR/HDR are ruled out. Proof needs vblank=0, which means a reboot and is the owner's call.
+- (pre-reboot reasoning, superseded by the update below) **vblank=1 is the prime suspect but NOT proven.** It is the only driver change since the reboot, and VRR/HDR are ruled out. Proof needs vblank=0, which means a reboot and is the owner's call.
 - Pre-reboot I have no fullscreen-FIFO measurement on the plug, so I cannot show "before" numbers.
 
 **Not changed:**
@@ -378,6 +378,22 @@ Tools: `swag-kmsprobe HDMI-A-1 2` (fb-change intervals on the plug primary plane
 **Workarounds, untested in games:**
 - In-game vsync off or mailbox (via a frame limiter).
 - Anything that stops direct scanout, e.g. an overlay window.
+
+**Update after the reboot with vblank=N (2026-12-11 20:30–20:37): vblank=1 was NOT the cause.**
+- `/sys/module/nvidia_drm/parameters/vblank` = N.
+- Fullscreen FIFO mpv (Vulkan) on the plug still runs at ~30 fps: 116 changes / 4 s, p50 33.33 ms, p99 41.82 ms (VRR_ENABLED=0). A second run gave 116 / 4 s, p50 34.50 ms (VRR_ENABLED=1).
+- vkcube fullscreen: 31.3 fps.
+- **Same fullscreen, OpenGL** (`mpv --gpu-api=opengl`, FIFO / swap interval 1): 476 changes / 4 s, p50 8.28 ms = 120 fps.
+- **Vulkan mailbox:** 480 / 4 s, p50 8.28 ms.
+- So the bug is **NVIDIA Vulkan WSI FIFO + KWin direct scanout**. GL vsync is fine, and composited Vulkan FIFO is fine.
+- The interval is ~33–35 ms whatever the refresh rate. In a run that overlapped other agents' plug tests: 60 Hz p50 34.25, 144 Hz p50 34.49, 240 Hz p50 16.73. So it is not a fixed number of vblanks, more like a timeout or fallback in the present path.
+- **Versions:** nvidia 620.85.02 and kwin 6.8.3 were both installed on 2026-12-05. No packages changed after that.
+- **"Regression" is unproven:** there is no earlier fullscreen-Vulkan-FIFO measurement on the plug. It may have been there since 12-05 (or earlier) and only became visible now.
+- **What it means:** Proton/DXVK/vkd3d games are Vulkan FIFO when vsync is on. If DP-1/DP-2 behave the same, fullscreen vsync'd games there are hit too. That is still untested: it needs a fullscreen app on the owner's screen.
+- **Ways out, untested in games:**
+  - In-game vsync off and a frame limiter (MangoHud/DXVK `dxvk.maxFrameRate`).
+  - Turn off direct scanout (KWin env `KWIN_DRM_NO_DIRECT_SCANOUT=1`; needs a KWin restart = owner).
+  - Report to NVIDIA/KDE.
 
 ## 7. Not yet measured / next
 
