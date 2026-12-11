@@ -77,6 +77,80 @@ static int plane_type(int fd, uint32_t plane_id, uint64_t *type_out) {
     return r ? r : found;
 }
 
+static const char *const k_extra_props[SWAG_KMS_P_COUNT] = {"CRTC_X", "CRTC_Y", "CRTC_W", "CRTC_H", "SRC_X",
+                                                            "SRC_Y",  "SRC_W",  "SRC_H",  "zpos"};
+
+static void extra_prop_ids(int fd, uint32_t plane_id, uint32_t ids[SWAG_KMS_P_COUNT]) {
+    memset(ids, 0, sizeof(uint32_t) * SWAG_KMS_P_COUNT);
+    uint32_t props[64];
+    uint64_t vals[64];
+    struct drm_mode_obj_get_properties gp;
+    memset(&gp, 0, sizeof gp);
+    gp.obj_id = plane_id;
+    gp.obj_type = DRM_MODE_OBJECT_PLANE;
+    gp.count_props = 64;
+    gp.props_ptr = (uintptr_t)props;
+    gp.prop_values_ptr = (uintptr_t)vals;
+    if (xioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &gp)) return;
+    for (uint32_t i = 0; i < gp.count_props && i < 64; i++) {
+        struct drm_mode_get_property p;
+        memset(&p, 0, sizeof p);
+        p.prop_id = props[i];
+        if (xioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, &p)) continue;
+        for (int k = 0; k < SWAG_KMS_P_COUNT; k++)
+            if (strcmp(p.name, k_extra_props[k]) == 0) ids[k] = props[i];
+    }
+}
+
+int swag_kms_extra_planes(const swag_kms_target *t, swag_kms_plane_state *out, int max) {
+    int n = 0;
+    for (uint32_t e = 0; e < t->n_extra && n < max; e++) {
+        struct drm_mode_get_plane p;
+        memset(&p, 0, sizeof p);
+        p.plane_id = t->extra[e].id;
+        if (xioctl(t->fd, DRM_IOCTL_MODE_GETPLANE, &p)) continue;
+        if (p.crtc_id != t->crtc_id || !p.fb_id || !t->crtc_id) continue;
+        uint32_t props[64];
+        uint64_t vals[64];
+        struct drm_mode_obj_get_properties gp;
+        memset(&gp, 0, sizeof gp);
+        gp.obj_id = p.plane_id;
+        gp.obj_type = DRM_MODE_OBJECT_PLANE;
+        gp.count_props = 64;
+        gp.props_ptr = (uintptr_t)props;
+        gp.prop_values_ptr = (uintptr_t)vals;
+        if (xioctl(t->fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &gp)) continue;
+        uint64_t v[SWAG_KMS_P_COUNT] = {0};
+        for (uint32_t i = 0; i < gp.count_props && i < 64; i++)
+            for (int k = 0; k < SWAG_KMS_P_COUNT; k++)
+                if (t->extra[e].prop[k] && props[i] == t->extra[e].prop[k]) v[k] = vals[i];
+        swag_kms_plane_state *o = &out[n++];
+        o->plane_id = p.plane_id;
+        o->type = t->extra[e].type;
+        o->fb_id = p.fb_id;
+        o->crtc_x = (int32_t)(int64_t)v[SWAG_KMS_P_CRTC_X];
+        o->crtc_y = (int32_t)(int64_t)v[SWAG_KMS_P_CRTC_Y];
+        o->crtc_w = (uint32_t)v[SWAG_KMS_P_CRTC_W];
+        o->crtc_h = (uint32_t)v[SWAG_KMS_P_CRTC_H];
+        o->src_x = (uint32_t)v[SWAG_KMS_P_SRC_X];
+        o->src_y = (uint32_t)v[SWAG_KMS_P_SRC_Y];
+        o->src_w = (uint32_t)v[SWAG_KMS_P_SRC_W];
+        o->src_h = (uint32_t)v[SWAG_KMS_P_SRC_H];
+        o->zpos = t->extra[e].prop[SWAG_KMS_P_ZPOS] ? (uint32_t)v[SWAG_KMS_P_ZPOS] : (o->type == 2 ? 1000u : 100u);
+    }
+    // sort: zpos ascending (cursor last when equal)
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0; j--) {
+            swag_kms_plane_state *a = &out[j - 1], *b = &out[j];
+            if (a->zpos > b->zpos || (a->zpos == b->zpos && a->type == 2 && b->type != 2)) {
+                swag_kms_plane_state tmp = *a;
+                *a = *b;
+                *b = tmp;
+            }
+        }
+    return n;
+}
+
 static int try_card(swag_kms_target *t, const char *path, const char *want) {
     int fd = open(path, O_RDWR | O_CLOEXEC);
     if (fd < 0) return -errno;
@@ -149,6 +223,7 @@ int swag_kms_open(swag_kms_target *t, const char *connector_name) {
 int swag_kms_resolve(swag_kms_target *t) {
     t->crtc_id = 0;
     t->primary_plane_id = 0;
+    t->n_extra = 0;
     struct drm_mode_get_connector c;
     memset(&c, 0, sizeof c);
     c.connector_id = t->connector_id;
@@ -204,10 +279,17 @@ int swag_kms_resolve(swag_kms_target *t) {
         if (!(p.possible_crtcs & (1u << t->crtc_index))) continue;
         uint64_t type = 0;
         if (plane_type(t->fd, planes[i], &type)) continue;
-        if (type != 1 /* DRM_PLANE_TYPE_PRIMARY */) continue;
+        if (type != 1 /* DRM_PLANE_TYPE_PRIMARY */) {
+            if (t->n_extra < SWAG_KMS_MAX_EXTRA) {
+                t->extra[t->n_extra].id = planes[i];
+                t->extra[t->n_extra].type = (uint32_t)type;
+                extra_prop_ids(t->fd, planes[i], t->extra[t->n_extra].prop);
+                t->n_extra++;
+            }
+            continue;
+        }
         // Prefer the primary plane that is currently on our crtc.
         if (p.crtc_id == t->crtc_id || !t->primary_plane_id) t->primary_plane_id = planes[i];
-        if (p.crtc_id == t->crtc_id) break;
     }
     free(planes);
     return r;

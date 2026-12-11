@@ -53,7 +53,7 @@ void usage() {
             "usage: swag-capbench [--source pattern|kms] [--seconds S|--frames N] [--codec hevc|av1|h264] [--8bit]\n"
             "  [--bitrate KBPS] [--preset 1..7] [--split MODE] [--slices N] [--subframe] [--noise X] [--fps N]\n"
             "  [--poll-hz HZ] [--connector NAME] [--ref optimistic|acked] [--out FILE] [--csv FILE]\n"
-            "  [--loss FIRST:COUNT[:EVERY]] [--lossy-out FILE] [--aq] [--vbv FRAMES] [--size WxH] [--color auto|sdr|hdr]\n"
+            "  [--loss FIRST:COUNT[:EVERY]] [--lossy-out FILE] [--aq] [--vbv FRAMES] [--size WxH] [--color auto|sdr|hdr] [--cursor]\n"
             "  [--display MAX[:AVG[:MIN]]] [--display-at FRAME] [--color-at FRAME:MODE] [--content-max NITS] [--no-tonemap]\n");
 }
 }  // namespace
@@ -98,6 +98,7 @@ int main(int argc, char** argv) {
         else if (a == "--lossy-out") lossy_path = next();
         else if (a == "--csv") csv_path = next();
         else if (a == "--aq") cfg.spatial_aq = true;
+        else if (a == "--cursor") cfg.pattern_cursor = true;
         else if (a == "--display") {  // MAX[:AVG[:MIN]] nits of the client display
             std::string v = next();  // copy
             float mx = 0, av = 0, mn = 0;
@@ -230,9 +231,9 @@ int main(int argc, char** argv) {
            rows.size(), secs, rows.size() / secs, keys, (unsigned long long)st.frames_dropped,
            (unsigned long long)st.recoveries, rows.empty() ? 0.0 : total_bytes / 1024.0 / rows.size(),
            total_bytes * 8 / 1e6 / secs);
-    printf("  implicit-fence waits %llu, dma-buf imports %llu (cache hits %llu)\n",
+    printf("  implicit-fence waits %llu, dma-buf imports %llu (cache hits %llu), frames with cursor/overlay %llu\n",
            (unsigned long long)st.implicit_fence_waits, (unsigned long long)st.import_misses,
-           (unsigned long long)st.import_hits);
+           (unsigned long long)st.import_hits, (unsigned long long)st.overlay_frames);
     printf("  CSC GPU time (last 2 s): p50 %.3f  p99 %.3f ms\n", st.csc_gpu_p50, st.csc_gpu_p99);
     pr("detect -> fds (acquire)", acq);
     pr("fds -> CSC done", csc);

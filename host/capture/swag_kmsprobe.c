@@ -53,6 +53,15 @@ int main(int argc, char **argv) {
                hs.primaries[0][0], hs.primaries[0][1], hs.primaries[1][0], hs.primaries[1][1], hs.primaries[2][0],
                hs.primaries[2][1], hs.white[0], hs.white[1]);
     printf("edid hdr: max %.1f avg %.1f min %.4f nits\n", hs.edid_max_lum, hs.edid_max_avg, hs.edid_min_lum);
+    printf("extra planes possible on crtc:");
+    for (uint32_t e = 0; e < t.n_extra; e++) printf(" %u(type %u)", t.extra[e].id, t.extra[e].type);
+    printf("\n");
+    swag_kms_plane_state ps[SWAG_KMS_MAX_EXTRA];
+    int np = swag_kms_extra_planes(&t, ps, SWAG_KMS_MAX_EXTRA);
+    for (int i = 0; i < np; i++)
+        printf("  active plane %u type %u fb %u dst %d,%d %ux%u src %.1f,%.1f %.1fx%.1f zpos %u\n", ps[i].plane_id,
+               ps[i].type, ps[i].fb_id, ps[i].crtc_x, ps[i].crtc_y, ps[i].crtc_w, ps[i].crtc_h, ps[i].src_x / 65536.0,
+               ps[i].src_y / 65536.0, ps[i].src_w / 65536.0, ps[i].src_h / 65536.0, ps[i].zpos);
     int h = swag_kms_can_get_handles(&t);
     printf("can_get_handles=%d (%s)\n", h, h > 0 ? "master or CAP_SYS_ADMIN" : "no: needs CAP_SYS_ADMIN helper");
 

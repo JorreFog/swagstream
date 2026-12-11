@@ -66,7 +66,7 @@ public:
 
     // stats (guarded by mu)
     std::deque<StageSample> samples;
-    uint64_t frames = 0, dropped = 0, keyframes = 0, recoveries = 0, fence_waits = 0;
+    uint64_t frames = 0, dropped = 0, keyframes = 0, recoveries = 0, fence_waits = 0, overlay_frames = 0;
     std::string desc;
 
     // encoder-thread state
@@ -80,7 +80,7 @@ public:
     bool init(std::string* err) {
         gpu = gpu::GpuContext::create(err, true);
         if (!gpu) return false;
-        importer = std::make_unique<gpu::FrameImporter>(*gpu, 8);
+        importer = std::make_unique<gpu::FrameImporter>(*gpu, 12);
         csc = gpu::CscPass::create(*gpu, cfg.width, cfg.height,
                                    cfg.ten_bit && cfg.codec != VideoCodec::H264 ? gpu::YuvFormat::P010
                                                                                : gpu::YuvFormat::NV12,
@@ -307,6 +307,7 @@ public:
         s.keyframes = keyframes;
         s.recoveries = recoveries;
         s.implicit_fence_waits = fence_waits;
+        s.overlay_frames = overlay_frames;
         s.import_misses = importer ? importer->misses : 0;
         s.import_hits = importer ? importer->hits : 0;
         s.describe = desc;
@@ -360,8 +361,25 @@ public:
             dropped++;
             return true;
         }
+        // Cursor/overlay planes (std::list LRU: pointers stay valid; the primary is most-recent so it is never
+        // the one evicted while importing these).
+        gpu::CscOverlay ovl[2];
+        int n_ovl = 0;
+        for (auto& o : f.overlays) {
+            if (n_ovl == 2 || !o.buf) break;
+            gpu::ImportedImage* oi = importer->get(*o.buf, &err);
+            if (!oi) {
+                fprintf(stderr, "swag video: overlay import: %s\n", err.c_str());
+                continue;
+            }
+            ovl[n_ovl++] = {oi, o.dst_x, o.dst_y, o.dst_w, o.dst_h, o.src_x, o.src_y, o.src_w, o.src_h};
+        }
+        if (n_ovl) {
+            std::lock_guard<std::mutex> l(mu);
+            overlay_frames++;
+        }
         gpu::CscTiming ct;
-        if (!csc->convert(*im, surface, csc_opt, &ct, &err)) {
+        if (!csc->convert(*im, ovl, n_ovl, surface, csc_opt, &ct, &err)) {
             fprintf(stderr, "swag video: csc: %s\n", err.c_str());
             return false;
         }
@@ -527,6 +545,19 @@ public:
                 if (!pattern->render(n, marker.load(), cfg.pattern_noise, f, &err)) {
                     fprintf(stderr, "swag video: pattern: %s\n", err.c_str());
                     break;
+                }
+                if (cfg.pattern_cursor) {  // synthetic cursor plane; path contract: tools/cursor_check.py
+                    auto cb = std::make_shared<capture::FrameDesc>();
+                    if (pattern->cursor(*cb, &err)) {
+                        capture::OverlayDesc o;
+                        o.buf = std::move(cb);
+                        o.plane_type = 2;
+                        o.dst_x = float(200 + (n * 7) % 1400);
+                        o.dst_y = float(300 + (n * 3) % 600);
+                        o.dst_w = o.dst_h = 64;
+                        o.src_w = o.src_h = 64;
+                        f.overlays.push_back(std::move(o));
+                    }
                 }
                 // The pattern render stands in for the game+compositor; the capture clock starts after it.
                 int64_t t_ready = mono_ns();

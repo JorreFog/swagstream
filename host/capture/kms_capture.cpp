@@ -44,6 +44,28 @@ struct KmsCapture::Impl {
     pid_t helper_pid = -1;
     std::string helper_path;
     int64_t last_export_ns = 0, last_ipc_ns = 0;
+    uint64_t acquired_sig = 0;  // overlay signature at the last acquire
+    uint64_t overlay_frames = 0;
+    bool overlay_export_failed_logged = false;
+
+    uint64_t overlay_sig(swag_kms_plane_state* ps, int* n_out) {
+        int n = t.n_extra ? swag_kms_extra_planes(&t, ps, SWAG_KMS_MAX_EXTRA) : 0;
+        if (n < 0) n = 0;
+        if (n_out) *n_out = n;
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+        for (int i = 0; i < n; i++) {
+            mix(ps[i].plane_id);
+            mix(ps[i].fb_id);
+            mix(uint32_t(ps[i].crtc_x));
+            mix(uint32_t(ps[i].crtc_y));
+            mix(ps[i].crtc_w);
+            mix(ps[i].crtc_h);
+            mix(ps[i].src_x);
+            mix(ps[i].src_y);
+        }
+        return n ? h : 0;
+    }
 
     ~Impl() {
         if (sock >= 0) ::close(sock);
@@ -196,6 +218,13 @@ int64_t KmsCapture::wait_fb_change(int64_t last, double poll_hz, int64_t timeout
             if (detect_ns) *detect_ns = now;
             return fb;
         }
+        if (impl_->opt.overlays && fb > 0 && impl_->t.n_extra) {
+            swag_kms_plane_state ps[SWAG_KMS_MAX_EXTRA];
+            if (impl_->overlay_sig(ps, nullptr) != impl_->acquired_sig) {  // cursor moved / overlay changed
+                if (detect_ns) *detect_ns = mono_ns();
+                return fb;
+            }
+        }
         if (now >= end) return 0;
         next.tv_nsec += period;
         while (next.tv_nsec >= 1000000000) {
@@ -221,12 +250,53 @@ static uint64_t inode_of(int fd) {
     return fstat(fd, &st) == 0 ? uint64_t(st.st_ino) : 0;
 }
 
+// Export fb `fb` (primary: 0 = current) into `out` (fds + layout). plane_fb: the fb sits on a cursor/overlay plane.
+static bool export_into(KmsCapture::Impl& I, uint32_t fb, bool plane_fb, FrameDesc& out, std::string* err);
+
 bool KmsCapture::acquire(FrameDesc& out, std::string* err) {
     auto& I = *impl_;
     int64_t t0 = mono_ns();
+    swag_kms_plane_state ps[SWAG_KMS_MAX_EXTRA];
+    int nps = 0;
+    uint64_t sig = I.opt.overlays ? I.overlay_sig(ps, &nps) : 0;
+    if (!export_into(I, 0, false, out, err)) return false;
+    I.last_export_ns = I.direct ? mono_ns() - t0 : I.last_export_ns;
+    I.last_ipc_ns = I.direct ? 0 : mono_ns() - t0;
+    out.overlays.clear();
+    for (int i = 0; i < nps; i++) {
+        auto buf = std::make_shared<FrameDesc>();
+        std::string e2;
+        if (!export_into(I, ps[i].fb_id, true, *buf, &e2)) {
+            if (!I.overlay_export_failed_logged) {
+                fprintf(stderr, "swag capture: cursor/overlay plane %u not captured: %s\n", ps[i].plane_id,
+                        e2.c_str());
+                I.overlay_export_failed_logged = true;
+            }
+            continue;
+        }
+        OverlayDesc o;
+        o.buf = std::move(buf);
+        o.plane_type = ps[i].type;
+        o.dst_x = float(ps[i].crtc_x);
+        o.dst_y = float(ps[i].crtc_y);
+        o.dst_w = float(ps[i].crtc_w);
+        o.dst_h = float(ps[i].crtc_h);
+        o.src_x = ps[i].src_x / 65536.0f;
+        o.src_y = ps[i].src_y / 65536.0f;
+        o.src_w = ps[i].src_w / 65536.0f;
+        o.src_h = ps[i].src_h / 65536.0f;
+        out.overlays.push_back(std::move(o));
+    }
+    if (!out.overlays.empty()) I.overlay_frames++;
+    I.acquired_sig = sig;
+    out.acquire_ns = mono_ns();
+    return true;
+}
+
+static bool export_into(KmsCapture::Impl& I, uint32_t want_fb, bool plane_fb, FrameDesc& out, std::string* err) {
     auto fds = std::make_shared<DmabufFds>();
     if (I.direct) {
-        int64_t fb = poll_fb_id();
+        int64_t fb = plane_fb ? int64_t(want_fb) : swag_kms_current_fb(&I.t, nullptr);
         if (fb <= 0) {
             *err = "no fb on plane";
             return false;
@@ -255,15 +325,16 @@ bool KmsCapture::acquire(FrameDesc& out, std::string* err) {
             out.offsets[i] = info.offsets[i];
             out.fd_index[i] = idx[i];
         }
-        I.last_export_ns = mono_ns() - t0;
-        I.last_ipc_ns = 0;
     } else {
         swag_kms_reply rep{};
         int nfds = 0;
-        if (!I.request(SWAG_KMS_OP_EXPORT_PRIMARY, 0, rep, fds->fds, nfds, err)) return false;
+        if (!I.request(plane_fb ? SWAG_KMS_OP_EXPORT_PLANE_FB : SWAG_KMS_OP_EXPORT_PRIMARY, want_fb, rep, fds->fds,
+                       nfds, err))
+            return false;
         fds->count = nfds;
         if (rep.status != SWAG_KMS_OK) {
-            *err = "helper export failed status=" + std::to_string(rep.status) + " err=" + strerror(-rep.err);
+            *err = "helper export failed status=" + std::to_string(rep.status) + " err=" + strerror(-rep.err) +
+                   (rep.status == SWAG_KMS_ERR_PROTO ? " (old helper? reinstall swag-kms-helper)" : "");
             return false;
         }
         out.fb_id = rep.fb_id;
@@ -277,14 +348,15 @@ bool KmsCapture::acquire(FrameDesc& out, std::string* err) {
             out.offsets[i] = rep.offsets[i];
             out.fd_index[i] = rep.fd_index[i];
         }
-        I.last_export_ns = rep.export_ns;
-        I.last_ipc_ns = mono_ns() - t0;
+        if (!plane_fb) I.last_export_ns = rep.export_ns;
     }
     out.buffer_key = fds->count ? inode_of(fds->fds[0]) : 0;
     out.fds = std::move(fds);
     out.acquire_ns = mono_ns();
     return true;
 }
+
+uint64_t KmsCapture::overlay_frames() const { return impl_->overlay_frames; }
 
 KmsModeInfo KmsCapture::mode() const {
     KmsModeInfo m;

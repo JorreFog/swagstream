@@ -62,6 +62,7 @@ struct VideoConfig {
     float content_max_nits = 0;
     // Test pattern only:
     float pattern_noise = 0.0f;            // 0..1 per-pixel noise amplitude (encoder load)
+    bool pattern_cursor = false;           // composite a synthetic 64x64 cursor plane (overlay path test)
 };
 
 struct FrameTimes {
@@ -92,7 +93,8 @@ using SliceCallback = std::function<void(const EncodedSlice&)>;
 
 struct VideoStats {
     uint64_t frames_encoded = 0, frames_dropped = 0, keyframes = 0, recoveries = 0;
-    uint64_t implicit_fence_waits = 0;  // captured fb still had an unsignalled write fence (GPU waited on it)
+    uint64_t implicit_fence_waits = 0;
+    uint64_t overlay_frames = 0;  // frames with >= 1 cursor/overlay plane composited  // captured fb still had an unsignalled write fence (GPU waited on it)
     uint64_t import_misses = 0, import_hits = 0;
     double fps = 0;
     // per-stage ms over the last ~2 s: p50 / p99

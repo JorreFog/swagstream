@@ -295,9 +295,53 @@ What VRR means for capture:
 - I suspect the new vblank=1 / KWin FIFO pacing on the plug, but have not shown it. If games use FIFO (vsync on), they may be capped the same way on the plug, which matters for streaming.
 - Worth checking with a real game; I have not tested this.
 
+## 6c. Cursor/overlay planes (2026-12-11)
+
+Planes on the plug's CRTC 201:
+- primary 65;
+- cursor 195 (type 2);
+- overlay 202 (type 0).
+
+KWin uses hardware cursor planes on this box: before the reboot, DP-2's cursor plane 549 was active. A hardware
+cursor on the plug would therefore be missing from a primary-only capture.
+
+**Capture side** (kms_common `swag_kms_extra_planes`, unprivileged):
+- Each poll also reads the cursor/overlay planes that can sit on our CRTC (GETPLANE + OBJ_GETPROPERTIES for the active ones).
+- A change in their fb, position or source rect triggers a capture even when the primary fb did not change, so a moving cursor alone produces frames.
+- `acquire()` exports those plane fbs through the helper's new op `EXPORT_PLANE_FB`.
+
+**Helper restriction:** `EXPORT_PLANE_FB` only exports an fb that is currently on a cursor/overlay plane of the plug's CRTC. Tested over the real socket protocol against the installed helper:
+
+| request | status | fds |
+|---|---|---|
+| fb 805 from another screen | 5 NOT_OURS | 0 |
+| the plug's own primary fb, asked for via PLANE_FB | 5 | 0 |
+| fb 0 | 5 | 0 |
+| EXPORT_PRIMARY | 0 | 1 |
+
+The helper was reinstalled via swagstream-root (sha256 8d08d683…).
+
+**Compositing in the CSC pass:**
+- Up to 2 planes, premultiplied ARGB, nearest-texel source rect, blended in the encoded R'G'B' domain like a compositor would.
+- In HDR (PQ) output the overlay is converted sRGB -> linear -> BT.2020 at 203 nits and blended in linear light.
+
+**Synthetic test:** `swag-capbench --cursor` adds a 64x64 cursor that moves every frame: opaque white, 50% red and transparent regions. `tools/cursor_check.py` compares it with an identical run without the cursor:
+```
+frame  40 cursor at  480,420 white  exp  940.0  512.0  512.0 got  940.0  512.2  511.9 |e| 0.2
+frame  40 cursor at  480,420 red50  exp  359.4  495.0  707.4 got  358.8  494.9  707.9 |e| 0.6
+frame  40 cursor at  480,420 clear  exp  471.9  483.2  445.4 got  472.4  483.4  445.6 |e| 0.5
+cursor compositing PASS (worst 1.8 codes, tolerance 6.0)   (frames 10, 40, 90)
+```
+- CSC GPU time with the cursor: 0.030 ms p50.
+- KMS regression after the change: 481/481 frames, 0 torn, all +1, total p50 0.82 ms.
+
+**Not yet tested:** a real KWin hardware cursor on the plug. That needs the pointer on the plug, i.e. moving the
+owner's mouse or a streaming session with mouse injection. An NV12 video overlay plane is also not handled
+(only RGB formats import). mpv `--vo=dmabuf-wayland` cannot run on NVIDIA here, so I could not produce one.
+
 ## 7. Not yet measured / next
 
 - Predictive polling around the vblank; FIFO-on-plug 30 fps check with a real game.
 - Q7 with HIGH/REALTIME queue priority (needs CAP_SYS_NICE, see §5).
-- Composited desktop + real game capture check (overlay planes, cursor plane are not composited yet).
+- Real HW cursor on the plug (needs pointer there); YUV overlay planes; real game capture check.
 - HDR: FP16 scan-out path (no FP16 case seen yet); HLG passes signalling only (no HLG tone map).

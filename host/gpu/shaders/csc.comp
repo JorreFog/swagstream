@@ -7,6 +7,8 @@ layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(set = 0, binding = 0) uniform sampler2D src;
 layout(set = 0, binding = 1, std430) writeonly buffer Out { uint data[]; } dst;
+// Cursor/overlay planes composited over the primary (ARGB, premultiplied alpha, sRGB-encoded like KWin's).
+layout(set = 0, binding = 2) uniform sampler2D ovl[2];
 
 layout(push_constant) uniform PC {
     vec2 src_size;      // source pixels
@@ -15,12 +17,17 @@ layout(push_constant) uniform PC {
     uint chroma_offset; // byte offset of the UV plane
     uint flags;         // bit0: P010 (else NV12), bit1: linear input (sRGB OETF, or PQ if bit3), bit2: full range,
                         // bit3: HDR out: linear input is scRGB (BT.709 primaries, 1.0 = scrgb_nits) -> BT.2020 PQ,
-                        // bit4: BT.2390 EETF tone-map of PQ input from [0, src_max] to [dst_min, dst_max]
+                        // bit4: BT.2390 EETF tone-map of PQ input from [0, src_max] to [dst_min, dst_max],
+                        // bit5: output is PQ (overlays are converted from sRGB at 203 nits)
     float kr, kb;       // matrix: BT.709 = 0.2126, 0.0722; BT.2020nc = 0.2627, 0.0593
     float src_max_pq;   // PQ code of the content's max luminance (mastering max or 10000 nits)
     float dst_max_pq;   // PQ code of the client display's max luminance
     float dst_min_pq;   // PQ code of the client display's min luminance
     float scrgb_nits;   // nits of scRGB 1.0 (FP16 input)
+    uint n_ovl;         // 0..2 overlays
+    uint pad0, pad1;
+    vec4 ovl_dst[2];    // x, y, w, h in source (crtc) pixels
+    vec4 ovl_src[2];    // x, y, w, h normalized to the overlay texture
 } pc;
 
 // SMPTE ST 2084
@@ -60,6 +67,28 @@ vec3 tone_map(vec3 c) {
     return lin_to_pq(lin * ratio);
 }
 
+vec3 srgb_to_lin(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
+
+// Blend overlays (premultiplied sRGB) over c, which is already in the output transfer (sRGB-ish SDR, or PQ).
+vec3 blend_overlays(vec3 c, vec2 sp) {
+    for (uint i = 0u; i < pc.n_ovl; i++) {
+        vec4 d = pc.ovl_dst[i];
+        vec2 r = (sp - d.xy) / d.zw;
+        if (any(lessThan(r, vec2(0.0))) || any(greaterThanEqual(r, vec2(1.0)))) continue;
+        vec2 uv = pc.ovl_src[i].xy + r * pc.ovl_src[i].zw;
+        vec4 o = i == 0u ? textureLod(ovl[0], uv, 0.0) : textureLod(ovl[1], uv, 0.0);
+        if (o.a <= 0.0) continue;
+        if ((pc.flags & 32u) != 0u) {  // HDR PQ output: blend in linear light, overlay white = 203 nits
+            const mat3 bt709_to_2020 = mat3(0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956);
+            vec3 ol = bt709_to_2020 * srgb_to_lin(o.rgb / o.a) * o.a * (203.0 / 10000.0);
+            c = lin_to_pq(ol + (1.0 - o.a) * pq_to_lin(c));
+        } else {
+            c = o.rgb + (1.0 - o.a) * c;
+        }
+    }
+    return c;
+}
+
 vec3 fetch(ivec2 p) {
     p = clamp(p, ivec2(0), ivec2(pc.dst_size) - 1);
     vec2 uv = (vec2(p) + 0.5) / vec2(pc.dst_size);
@@ -75,6 +104,7 @@ vec3 fetch(ivec2 p) {
             c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
         }
     }
+    if (pc.n_ovl > 0u) c = blend_overlays(clamp(c, 0.0, 1.0), (vec2(p) + 0.5) * pc.src_size / vec2(pc.dst_size));
     if ((pc.flags & 16u) != 0u) c = tone_map(clamp(c, 0.0, 1.0));
     return clamp(c, 0.0, 1.0);
 }

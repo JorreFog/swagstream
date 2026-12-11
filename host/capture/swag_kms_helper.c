@@ -61,6 +61,9 @@ static int send_reply(int sock, const struct swag_kms_reply *rep, const int *fds
     return n == (ssize_t)sizeof *rep ? 0 : -1;
 }
 
+static void export_fb(swag_kms_target *t, uint32_t fb, struct swag_kms_reply *rep, int fds[4], int *nfds,
+                      int64_t t0);
+
 static void do_export(swag_kms_target *t, uint32_t expect, struct swag_kms_reply *rep, int fds[4], int *nfds) {
     int64_t t0 = now_ns();
     *nfds = 0;
@@ -77,9 +80,31 @@ static void do_export(swag_kms_target *t, uint32_t expect, struct swag_kms_reply
         rep->err = fb < 0 ? (int32_t)fb : 0;
         return;
     }
-    if (expect && (uint32_t)fb != expect) {
-        // Caller saw an older fb; export whatever is current now (newest frame wins).
+    (void)expect; // newest frame wins
+    export_fb(t, (uint32_t)fb, rep, fds, nfds, t0);
+}
+
+// Cursor/overlay plane fb: exported only while it is on a plane of the target crtc, so the helper can never be
+// used to read other outputs' buffers.
+static void do_export_plane_fb(swag_kms_target *t, uint32_t want, struct swag_kms_reply *rep, int fds[4],
+                               int *nfds) {
+    int64_t t0 = now_ns();
+    *nfds = 0;
+    fill_target(rep, t);
+    swag_kms_plane_state ps[SWAG_KMS_MAX_EXTRA];
+    int n = swag_kms_extra_planes(t, ps, SWAG_KMS_MAX_EXTRA);
+    int ok = 0;
+    for (int i = 0; i < n; i++)
+        if (ps[i].fb_id == want) ok = 1;
+    if (!want || !ok) {
+        rep->status = SWAG_KMS_ERR_NOT_OURS;
+        return;
     }
+    export_fb(t, want, rep, fds, nfds, t0);
+}
+
+static void export_fb(swag_kms_target *t, uint32_t fb, struct swag_kms_reply *rep, int fds[4], int *nfds,
+                      int64_t t0) {
     swag_kms_fb_info info;
     int r = swag_kms_getfb2(t->fd, (uint32_t)fb, &info);
     if (r) {
@@ -171,6 +196,8 @@ int main(int argc, char **argv) {
             rep.err = h < 0 ? h : 0;
         } else if (req.op == SWAG_KMS_OP_EXPORT_PRIMARY) {
             do_export(&t, req.expect_fb_id, &rep, fds, &nfds);
+        } else if (req.op == SWAG_KMS_OP_EXPORT_PLANE_FB) {
+            do_export_plane_fb(&t, req.expect_fb_id, &rep, fds, &nfds);
         } else {
             rep.status = SWAG_KMS_ERR_PROTO;
         }

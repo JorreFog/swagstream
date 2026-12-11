@@ -18,6 +18,7 @@ struct KmsCaptureOptions {
     std::string connector = "HDMI-A-1";
     std::string helper_path;  // empty: $SWAG_KMS_HELPER, /usr/local/libexec/swagstream/swag-kms-helper, next to exe
     bool allow_direct = true;  // use GETFB2 in-process if this process can get handles
+    bool overlays = true;      // also capture cursor/overlay planes of the crtc (and trigger on cursor moves)
 };
 
 // What the compositor is sending to the connector (Colorspace + HDR_OUTPUT_METADATA).
@@ -47,8 +48,9 @@ public:
 
     // Current fb id on the primary plane: >0 fb, 0 none, <0 -errno. Cheap, unprivileged.
     int64_t poll_fb_id();
-    // Block (sleep-polling at poll_hz) until the fb id differs from `last` or timeout. Returns new fb id,
-    // 0 on timeout, <0 on error. *detect_ns = CLOCK_MONOTONIC time of the poll that saw the change.
+    // Block (sleep-polling at poll_hz) until the fb id differs from `last`, or (overlays on) a cursor/overlay
+    // plane changed since the last acquire(), or timeout. Returns the current fb id, 0 on timeout, <0 on error.
+    // *detect_ns = CLOCK_MONOTONIC time of the poll that saw the change.
     int64_t wait_fb_change(int64_t last, double poll_hz, int64_t timeout_ns, int64_t* detect_ns);
 
     // Export the fb currently on the plane. Fills out.fds and layout; out.fb_id may be newer than the
@@ -63,10 +65,12 @@ public:
     // Last helper/direct export cost in ns (GETPLANE+GETFB2+PRIME+GEM_CLOSE, + IPC if helper).
     int64_t last_export_ns() const;
     int64_t last_export_ipc_ns() const;
+    uint64_t overlay_frames() const;  // acquires that carried >= 1 overlay plane
+
+    struct Impl;  // implementation detail (kms_capture.cpp)
 
 private:
     KmsCapture();
-    struct Impl;
     std::unique_ptr<Impl> impl_;
 };
 

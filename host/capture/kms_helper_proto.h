@@ -12,6 +12,7 @@
 enum swag_kms_op {
     SWAG_KMS_OP_HELLO = 1,          // reply: status + target info (crtc, plane, mode)
     SWAG_KMS_OP_EXPORT_PRIMARY = 2, // export the fb currently on the connector's primary plane
+    SWAG_KMS_OP_EXPORT_PLANE_FB = 3, // export fb `expect_fb_id`, only if it is on a cursor/overlay plane of OUR crtc
 };
 
 enum swag_kms_status {
@@ -20,13 +21,14 @@ enum swag_kms_status {
     SWAG_KMS_ERR_NO_HANDLES = 2, // GETFB2 returned no handles (helper lacks CAP_SYS_ADMIN)
     SWAG_KMS_ERR_IO = 3,
     SWAG_KMS_ERR_PROTO = 4,
+    SWAG_KMS_ERR_NOT_OURS = 5, // EXPORT_PLANE_FB: that fb is not on a plane of the target crtc (any more)
 };
 
 struct swag_kms_request {
     uint32_t magic;
     uint32_t version;
     uint32_t op;
-    uint32_t expect_fb_id; // EXPORT_PRIMARY: 0 = whatever is current; else only export if still current
+    uint32_t expect_fb_id; // EXPORT_PRIMARY: hint only; EXPORT_PLANE_FB: the fb to export
 };
 
 struct swag_kms_reply {

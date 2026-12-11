@@ -11,6 +11,10 @@ extern "C" {
 
 #define SWAG_KMS_MAX_PLANES 4
 
+#define SWAG_KMS_MAX_EXTRA 8
+enum { SWAG_KMS_P_CRTC_X, SWAG_KMS_P_CRTC_Y, SWAG_KMS_P_CRTC_W, SWAG_KMS_P_CRTC_H, SWAG_KMS_P_SRC_X, SWAG_KMS_P_SRC_Y,
+       SWAG_KMS_P_SRC_W, SWAG_KMS_P_SRC_H, SWAG_KMS_P_ZPOS, SWAG_KMS_P_COUNT };
+
 typedef struct swag_kms_target {
     int fd;                  // /dev/dri/cardN, opened O_RDWR|O_CLOEXEC
     char card_path[64];
@@ -21,7 +25,26 @@ typedef struct swag_kms_target {
     uint32_t primary_plane_id;
     uint32_t mode_w, mode_h;
     uint32_t mode_vrefresh_mhz; // refresh in milli-Hz computed from the mode timings
+    // Non-primary planes (overlay = 0, cursor = 2) that can sit on our crtc, with their property ids.
+    uint32_t n_extra;
+    struct {
+        uint32_t id, type;
+        uint32_t prop[SWAG_KMS_P_COUNT];
+    } extra[SWAG_KMS_MAX_EXTRA];
 } swag_kms_target;
+
+// State of an overlay/cursor plane currently on the target's crtc.
+typedef struct swag_kms_plane_state {
+    uint32_t plane_id, type, fb_id;
+    int32_t crtc_x, crtc_y;     // destination on the crtc (may be negative for a cursor at the left/top edge)
+    uint32_t crtc_w, crtc_h;
+    uint32_t src_x, src_y, src_w, src_h; // 16.16 fixed point, in the fb
+    uint32_t zpos;
+} swag_kms_plane_state;
+
+// Overlay/cursor planes currently on our crtc (unprivileged, ~1 us per candidate + ~3 us per active plane).
+// Returns the count (sorted by zpos, then type), or -errno.
+int swag_kms_extra_planes(const swag_kms_target *t, swag_kms_plane_state *out, int max);
 
 typedef struct swag_kms_fb_info {
     uint32_t fb_id;

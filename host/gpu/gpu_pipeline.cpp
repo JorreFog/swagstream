@@ -251,7 +251,11 @@ struct CscPush {
     uint32_t pitch, chroma_offset, flags;
     float kr, kb;
     float src_max_pq, dst_max_pq, dst_min_pq, scrgb_nits;
+    uint32_t n_ovl, pad0, pad1;
+    float ovl_dst[2][4];
+    float ovl_src[2][4];
 };
+static_assert(sizeof(CscPush) == 128, "CscPush must match csc.comp's push_constant block (128 bytes max)");
 
 std::unique_ptr<CscPass> CscPass::create(GpuContext& g, uint32_t width, uint32_t height, YuvFormat fmt,
                                          int num_surfaces, std::string* err) {
@@ -266,6 +270,7 @@ std::unique_ptr<CscPass> CscPass::create(GpuContext& g, uint32_t width, uint32_t
     std::vector<VkDescriptorSetLayoutBinding> b = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
     };
     if (!make_compute_pipeline(g, kCscSpv, sizeof kCscSpv, b, sizeof(CscPush), c->dsl_, c->layout_, c->pipeline_, err))
         return nullptr;
@@ -273,7 +278,7 @@ std::unique_ptr<CscPass> CscPass::create(GpuContext& g, uint32_t width, uint32_t
     sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
     sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     VKN(vkCreateSampler(g.device, &sci, nullptr, &c->sampler_));
-    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}};
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1}};
     VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpi.maxSets = 1;
     dpi.poolSizeCount = 2;
@@ -379,6 +384,12 @@ CscPass::~CscPass() {
 }
 
 bool CscPass::convert(ImportedImage& src, int si, const CscOptions& opt, CscTiming* t, std::string* err) {
+    return convert(src, nullptr, 0, si, opt, t, err);
+}
+
+bool CscPass::convert(ImportedImage& src, const CscOverlay* ovl, int n_ovl, int si, const CscOptions& opt,
+                      CscTiming* t, std::string* err) {
+    n_ovl = std::min(n_ovl, 2);
     CscTiming tm;
     int64_t t0 = now_ns();
     EncoderSurface& s = surfaces_[si];
@@ -422,6 +433,17 @@ bool CscPass::convert(ImportedImage& src, int si, const CscOptions& opt, CscTimi
     w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     w[1].pBufferInfo = &bi;
     vkUpdateDescriptorSets(g_.device, 2, w, 0, nullptr);
+    // Overlay slots: unused ones get the primary bound (never sampled, n_ovl says how many are live).
+    VkDescriptorImageInfo oi[2];
+    for (int i = 0; i < 2; i++)
+        oi[i] = {sampler_, i < n_ovl ? ovl[i].image->view : src.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet wo{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    wo.dstSet = sets_[0];
+    wo.dstBinding = 2;
+    wo.descriptorCount = 2;
+    wo.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    wo.pImageInfo = oi;
+    vkUpdateDescriptorSets(g_.device, 1, &wo, 0, nullptr);
 
     VKB(vkResetCommandBuffer(cmd_, 0));
     VkCommandBufferBeginInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -438,8 +460,10 @@ bool CscPass::convert(ImportedImage& src, int si, const CscOptions& opt, CscTimi
     acq.dstQueueFamilyIndex = g_.queue_family;
     acq.image = src.image;
     acq.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkImageMemoryBarrier acqs[3] = {acq, acq, acq};
+    for (int i = 0; i < n_ovl; i++) acqs[1 + i].image = ovl[i].image->image;
     vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &acq);
+                         nullptr, uint32_t(1 + n_ovl), acqs);
     vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, sets_.data(), 0, nullptr);
     CscPush pc{};
@@ -460,6 +484,20 @@ bool CscPass::convert(ImportedImage& src, int si, const CscOptions& opt, CscTimi
         pc.dst_min_pq = pq_encode(opt.dst_min_nits);
     }
     pc.scrgb_nits = opt.scrgb_nits;
+    if (opt.hdr_pq) pc.flags |= 32u;
+    pc.n_ovl = uint32_t(n_ovl);
+    for (int i = 0; i < n_ovl; i++) {
+        const CscOverlay& o = ovl[i];
+        pc.ovl_dst[i][0] = o.dst_x;
+        pc.ovl_dst[i][1] = o.dst_y;
+        pc.ovl_dst[i][2] = o.dst_w;
+        pc.ovl_dst[i][3] = o.dst_h;
+        float iw = float(o.image->width), ih = float(o.image->height);
+        pc.ovl_src[i][0] = o.src_x / iw;
+        pc.ovl_src[i][1] = o.src_y / ih;
+        pc.ovl_src[i][2] = o.src_w / iw;
+        pc.ovl_src[i][3] = o.src_h / ih;
+    }
     vkCmdPushConstants(cmd_, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cmd_, (width_ / 4 + 7) / 8, (height_ / 2 + 7) / 8, 1);
     VkImageMemoryBarrier rel = acq;
@@ -477,8 +515,10 @@ bool CscPass::convert(ImportedImage& src, int si, const CscOptions& opt, CscTimi
     brel.buffer = s.buffer;
     brel.offset = 0;
     brel.size = VK_WHOLE_SIZE;
+    VkImageMemoryBarrier rels[3] = {rel, rel, rel};
+    for (int i = 0; i < n_ovl; i++) rels[1 + i].image = ovl[i].image->image;
     vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr,
-                         1, &brel, 1, &rel);
+                         1, &brel, uint32_t(1 + n_ovl), rels);
     vkCmdWriteTimestamp(cmd_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries_, 1);
     VKB(vkEndCommandBuffer(cmd_));
 
@@ -503,6 +543,7 @@ bool CscPass::convert(ImportedImage& src, int si, const CscOptions& opt, CscTimi
     tm.cpu_submit_ns = t1 - t0;
     tm.cpu_wait_ns = t2 - t1;
     src.uses++;
+    for (int i = 0; i < n_ovl; i++) ovl[i].image->uses++;
     if (t) *t = tm;
     return true;
 }
@@ -666,6 +707,9 @@ std::unique_ptr<TestPattern> TestPattern::create(GpuContext& g, uint32_t width, 
 
 TestPattern::~TestPattern() {
     vkDeviceWaitIdle(g_.device);
+    if (cursor_.fd >= 0) close(cursor_.fd);
+    if (cursor_.image) vkDestroyImage(g_.device, cursor_.image, nullptr);
+    if (cursor_.memory) vkFreeMemory(g_.device, cursor_.memory, nullptr);
     for (auto& s : slots_) {
         if (s.fd >= 0) close(s.fd);
         vkDestroyImage(g_.device, s.image, nullptr);
@@ -759,6 +803,138 @@ bool TestPattern::render(uint64_t n, bool marker, float noise, capture::FrameDes
     fds->count = 1;
     out.fds = std::move(fds);
     out.frame_number = n;
+    return true;
+}
+
+}  // namespace swag::gpu
+
+namespace swag::gpu {
+
+// 64x64 premultiplied ARGB8888 test cursor, contract with tools/cursor_check.py:
+//   rows/cols [0,32): opaque white; [32,64) x [0,32): 50% red (premultiplied 0.5,0,0,0.5);
+//   everything else fully transparent.
+static uint32_t cursor_texel(uint32_t x, uint32_t y) {
+    if (y < 32 && x < 32) return 0xffffffffu;      // A R G B = ff ff ff ff
+    if (y < 32 && x >= 32) return 0x80800000u;     // A=0x80, R=0x80 (premultiplied)
+    return 0;
+}
+
+bool TestPattern::cursor(capture::FrameDesc& out, std::string* err) {
+    const uint32_t W = 64, H = 64;
+    const VkFormat fmt = VK_FORMAT_B8G8R8A8_UNORM;  // DRM 'AR24' = little-endian B,G,R,A bytes
+    if (!cursor_.image) {
+        uint64_t mod = kModLinear;
+        VkImageDrmFormatModifierListCreateInfoEXT lci{VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT};
+        lci.drmFormatModifierCount = 1;
+        lci.pDrmFormatModifiers = &mod;
+        VkExternalMemoryImageCreateInfo emi{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, &lci};
+        emi.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+        VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, &emi};
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = fmt;
+        ici.extent = {W, H, 1};
+        ici.mipLevels = ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+        ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VKB(vkCreateImage(g_.device, &ici, nullptr, &cursor_.image));
+        VkMemoryRequirements req;
+        vkGetImageMemoryRequirements(g_.device, cursor_.image, &req);
+        VkMemoryDedicatedAllocateInfo ded{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+        ded.image = cursor_.image;
+        VkExportMemoryAllocateInfo exi{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, &ded};
+        exi.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &exi};
+        mai.allocationSize = req.size;
+        mai.memoryTypeIndex = uint32_t(g_.find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT));
+        VKB(vkAllocateMemory(g_.device, &mai, nullptr, &cursor_.memory));
+        VKB(vkBindImageMemory(g_.device, cursor_.image, cursor_.memory, 0));
+        VkMemoryGetFdInfoKHR gfi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
+        gfi.memory = cursor_.memory;
+        gfi.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+        VKB(g_.vkGetMemoryFdKHR(g_.device, &gfi, &cursor_.fd));
+        VkImageSubresource sub{VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT, 0, 0};
+        VkSubresourceLayout lay;
+        vkGetImageSubresourceLayout(g_.device, cursor_.image, &sub, &lay);
+        cursor_.pitch = uint32_t(lay.rowPitch);
+        cursor_.offset = uint32_t(lay.offset);
+        struct stat st;
+        fstat(cursor_.fd, &st);
+        cursor_.ino = st.st_ino;
+
+        // Upload through a host-visible staging buffer.
+        VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bci.size = W * H * 4;
+        bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        VkBuffer sb;
+        VKB(vkCreateBuffer(g_.device, &bci, nullptr, &sb));
+        VkMemoryRequirements breq;
+        vkGetBufferMemoryRequirements(g_.device, sb, &breq);
+        VkMemoryAllocateInfo bmai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        bmai.allocationSize = breq.size;
+        bmai.memoryTypeIndex = uint32_t(g_.find_memory_type(
+            breq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT));
+        VkDeviceMemory sm;
+        VKB(vkAllocateMemory(g_.device, &bmai, nullptr, &sm));
+        VKB(vkBindBufferMemory(g_.device, sb, sm, 0));
+        void* map = nullptr;
+        VKB(vkMapMemory(g_.device, sm, 0, VK_WHOLE_SIZE, 0, &map));
+        auto* px = static_cast<uint32_t*>(map);
+        for (uint32_t y = 0; y < H; y++)
+            for (uint32_t x = 0; x < W; x++) px[y * W + x] = cursor_texel(x, y);
+        vkUnmapMemory(g_.device, sm);
+        VKB(vkResetCommandBuffer(cmd_, 0));
+        VkCommandBufferBeginInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        VKB(vkBeginCommandBuffer(cmd_, &cbi));
+        VkImageMemoryBarrier b0{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b0.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        b0.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        b0.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        b0.srcQueueFamilyIndex = b0.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b0.image = cursor_.image;
+        b0.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                             nullptr, 1, &b0);
+        VkBufferImageCopy cp{};
+        cp.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        cp.imageExtent = {W, H, 1};
+        vkCmdCopyBufferToImage(cmd_, sb, cursor_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+        VkImageMemoryBarrier b1 = b0;
+        b1.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        b1.dstAccessMask = 0;
+        b1.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        b1.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b1.srcQueueFamilyIndex = g_.queue_family;
+        b1.dstQueueFamilyIndex = VK_QUEUE_FAMILY_FOREIGN_EXT;
+        vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0,
+                             nullptr, 1, &b1);
+        VKB(vkEndCommandBuffer(cmd_));
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cmd_;
+        VKB(vkQueueSubmit(g_.queue, 1, &si, fence_));
+        VKB(vkWaitForFences(g_.device, 1, &fence_, VK_TRUE, 1000000000ull));
+        vkResetFences(g_.device, 1, &fence_);
+        vkDestroyBuffer(g_.device, sb, nullptr);
+        vkFreeMemory(g_.device, sm, nullptr);
+    }
+    out = capture::FrameDesc{};
+    out.fb_id = 999;
+    out.buffer_key = cursor_.ino;
+    out.width = W;
+    out.height = H;
+    out.fourcc = 'A' | ('R' << 8) | ('2' << 16) | (uint32_t('4') << 24);
+    out.modifier = kModLinear;
+    out.num_planes = 1;
+    out.pitches[0] = cursor_.pitch;
+    out.offsets[0] = cursor_.offset;
+    out.fd_index[0] = 0;
+    auto fds = std::make_shared<capture::DmabufFds>();
+    fds->fds[0] = fcntl(cursor_.fd, F_DUPFD_CLOEXEC, 0);
+    fds->count = 1;
+    out.fds = std::move(fds);
     return true;
 }
 

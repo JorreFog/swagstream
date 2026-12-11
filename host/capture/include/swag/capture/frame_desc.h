@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace swag::capture {
 
@@ -19,6 +20,8 @@ struct DmabufFds {
     DmabufFds& operator=(const DmabufFds&) = delete;
     ~DmabufFds();
 };
+
+struct OverlayDesc;
 
 struct FrameDesc {
     uint32_t fb_id = 0;          // KMS fb id (or synthetic id for the test source)
@@ -36,6 +39,16 @@ struct FrameDesc {
     int64_t detect_ns = 0;  // poll loop saw the fb id change (commit time + poll quantum)
     int64_t acquire_ns = 0; // fds in hand
     uint64_t frame_number = 0; // test source: pattern frame counter (else 0)
+
+    // Cursor/overlay planes on top of this fb (KMS: planes of the same crtc), bottom to top.
+    std::vector<OverlayDesc> overlays;
+};
+
+struct OverlayDesc {
+    std::shared_ptr<FrameDesc> buf;   // the plane's fb (no nested overlays)
+    uint32_t plane_type = 0;          // DRM: 0 overlay, 2 cursor
+    float dst_x = 0, dst_y = 0, dst_w = 0, dst_h = 0;  // on the crtc / primary, pixels
+    float src_x = 0, src_y = 0, src_w = 0, src_h = 0;  // in buf, pixels
 };
 
 }  // namespace swag::capture

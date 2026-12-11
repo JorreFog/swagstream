@@ -131,6 +131,13 @@ struct CscOptions {
 // SMPTE ST 2084 inverse EOTF: nits -> PQ code value in [0,1].
 float pq_encode(float nits);
 
+// A cursor/overlay plane to composite over the primary: rects in source (crtc) pixels / overlay fb pixels.
+struct CscOverlay {
+    ImportedImage* image = nullptr;
+    float dst_x = 0, dst_y = 0, dst_w = 0, dst_h = 0;
+    float src_x = 0, src_y = 0, src_w = 0, src_h = 0;
+};
+
 class CscPass {
 public:
     static std::unique_ptr<CscPass> create(GpuContext& g, uint32_t width, uint32_t height, YuvFormat fmt,
@@ -140,6 +147,9 @@ public:
     int num_surfaces() const { return int(surfaces_.size()); }
     // Convert src into surface i and wait until the GPU is done (CPU fence wait).
     bool convert(ImportedImage& src, int surface_index, const CscOptions& opt, CscTiming* timing, std::string* err);
+    // Same, compositing up to 2 overlays (premultiplied ARGB, e.g. the hardware cursor plane) in z order.
+    bool convert(ImportedImage& src, const CscOverlay* overlays, int n_overlays, int surface_index,
+                 const CscOptions& opt, CscTiming* timing, std::string* err);
     // Copy a surface back to host memory (tests/bench verification).
     bool read_back(int surface_index, std::vector<uint8_t>& out, std::string* err);
 
@@ -173,6 +183,8 @@ public:
     bool render(uint64_t n, bool marker, float noise, capture::FrameDesc& out, std::string* err);
     uint64_t modifier() const { return modifier_; }
     void set_hdr(bool on) { hdr_ = on; }  // PQ test layout (10-bit only), see shaders/pattern.comp
+    // A 64x64 premultiplied ARGB8888 linear dma-buf "cursor" (layout in gpu_pipeline.cpp, cursor_texel()).
+    bool cursor(capture::FrameDesc& out, std::string* err);
 
 private:
     explicit TestPattern(GpuContext& g) : g_(g) {}
@@ -186,6 +198,7 @@ private:
     GpuContext& g_;
     bool hdr_ = false;
     std::vector<Slot> slots_;
+    Slot cursor_;
     VkImage scratch_ = VK_NULL_HANDLE;
     VkDeviceMemory scratch_mem_ = VK_NULL_HANDLE;
     VkImageView scratch_view_ = VK_NULL_HANDLE;
