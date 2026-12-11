@@ -47,11 +47,13 @@ struct FrameRec {
     std::atomic<int64_t> complete{0};                 // OnComplete callback
     std::atomic<int64_t> present{0};                  // present fence signal time
     std::atomic<int32_t> flags{0};                    // FR_* below
+    std::atomic<int32_t> marker_bits{-1};             // harness marker read from the decoded frame
+    std::atomic<bool> marker_reported{false};
 
     void reset(uint32_t new_id) {
         bytes = 0; parts = 0; host_capture = 0; rx_first = 0; rx_last = 0; q_first = 0; q_last = 0;
         codec_out = 0; image = 0; decoded = 0; txn = 0; commit = 0; latch = 0; complete = 0; present = 0;
-        flags = 0;
+        flags = 0; marker_bits = -1; marker_reported = false;
         id.store(new_id, std::memory_order_release);
     }
 };

@@ -40,6 +40,8 @@ enum swv_present_mode {
 #define SWV_F_ONE_IN_FLIGHT    (1u << 3) /* SC mode: hold newer frames while a transaction is uncommitted */
 #define SWV_F_NO_LL_DECODER    (1u << 4) /* use the default decoder instead of *.low_latency */
 #define SWV_F_SW_FALLBACK_OK   (1u << 5) /* allow a software decoder if no hardware one configures */
+#define SWV_F_PRIO_REALTIME    (1u << 6) /* also send KEY_PRIORITY=0 (real-time) - experiment */
+#define SWV_F_NO_OPRATE        (1u << 7) /* do not send KEY_OPERATING_RATE - experiment */
 
 typedef struct swv_config {
     ANativeWindow *window;  /* SurfaceView surface (ANativeWindow_fromSurface). Session acquires a ref. */
@@ -100,6 +102,19 @@ typedef struct swv_stats {
 } swv_stats;
 
 int swv_get_stats(swv_session *s, swv_stats *out);
+
+/* Phase information for the host's phase alignment (PROTOCOL VSYNC_REPORT), SC mode only.
+ * margin = SurfaceFlinger latch time - our transaction apply time of a frame: how early the frame was ready
+ * before the latch that took it (0..1 period; the host should aim for a small positive margin, ~1-1.5 ms).
+ * With output fences + latch_unsignaled the deadline is the transaction apply, not decode completion. */
+typedef struct swv_vsync {
+    int64_t last_latch_ns;   /* client mono: SF latch time of the newest latched frame */
+    int64_t last_present_ns; /* client mono: present fence time of the newest shown frame */
+    int64_t period_ns;       /* measured latch-to-latch period (median) */
+    int32_t margin_us;       /* median margin over the last 16 latched frames */
+    int32_t samples;         /* frames that contributed (0 = no data yet) */
+} swv_vsync;
+int swv_get_vsync(swv_session *s, swv_vsync *out);
 /* One dim overlay line, e.g. "120.0 fps  dec 1.4  pres 12.1  tot 14.2 ms  drop 0" */
 int swv_stats_line(swv_session *s, char *buf, size_t n);
 /* Write all records in the ring to CSV (header + one line per frame). Returns lines written or <0. */

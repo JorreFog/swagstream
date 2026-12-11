@@ -50,6 +50,20 @@ void parse_args(const std::string &s) {
 
 struct Sample { std::vector<uint8_t> d; bool key; };
 
+// marker=1: clip_marker.mp4 has a white 128x128 square top-right on frames (n % 48) < 24, black otherwise.
+struct MarkerCheck {
+    size_t clip_frames = 1;
+    std::atomic<int> ok{0}, bad{0};
+    std::atomic<int64_t> first_bad{-1};
+};
+MarkerCheck g_mk;
+
+void on_marker(void *, uint32_t id, uint32_t bits, int64_t t_dec, int64_t t_pres) {
+    bool expect = ((id % g_mk.clip_frames) % 48) < 24;
+    if ((bits & 1) == (uint32_t)expect) g_mk.ok++;
+    else if (g_mk.bad++ == 0) g_mk.first_bad = id;
+}
+
 // Split an Annex-B access unit into up to n parts at NAL start codes (simulates per-slice arrival).
 std::vector<std::pair<size_t, size_t>> split_parts(const std::vector<uint8_t> &d, int n) {
     std::vector<size_t> starts;
@@ -124,9 +138,14 @@ std::string run() {
     if (argi("noadpf", 0)) cfg.flags |= SWV_F_NO_ADPF;
     if (argi("oneinflight", 0)) cfg.flags |= SWV_F_ONE_IN_FLIGHT;
     if (argi("nolldec", 0)) cfg.flags |= SWV_F_NO_LL_DECODER;
+    if (argi("prio0", 0)) cfg.flags |= SWV_F_PRIO_REALTIME;
+    if (argi("nooprate", 0)) cfg.flags |= SWV_F_NO_OPRATE;
     swv_session *s = swv_create(&cfg);
     if (!s) { return "error=create_failed"; }
 
+    g_mk.clip_frames = samples.size();
+    g_mk.ok = 0; g_mk.bad = 0; g_mk.first_bad = -1;
+    if (argi("marker", 0)) TLOG("marker armed: %d", swv_set_marker(s, w - 96, 32, 64, 1, on_marker, nullptr));
     int secs = argi("secs", 20), parts = argi("parts", 1), spread_us = argi("spread_us", 1000);
     int64_t period = 1000000000LL / fps;
     swv_frame_meta m{};
@@ -139,8 +158,20 @@ std::string run() {
     int fails = 0;
     TLOG("feeding %lld frames at %d fps, parts=%d", (long long)frames, fps, parts);
     int64_t i = 0;
+    // pl=1: emulate the host's phase alignment from the client's VSYNC_REPORT data (swv_get_vsync): shift the
+    // feed phase so frames reach the present path target_us before SurfaceFlinger's latch.
+    int pl = argi("pl", 0), target_us = argi("target_us", 1500);
+    int64_t shift = 0;
     for (i = 0; i < frames && !g_quit.load(); i++) {
-        int64_t t = t0 + i * period;
+        if (pl && i > 0 && i % 24 == 0) {
+            swv_vsync vs;
+            if (swv_get_vsync(s, &vs) == 0 && vs.samples >= 8) {
+                int64_t e = (int64_t)vs.margin_us * 1000 - (int64_t)target_us * 1000;
+                if (e > vs.period_ns / 2) e -= vs.period_ns;
+                shift += e / 2;
+            }
+        }
+        int64_t t = t0 + i * period + shift;
         sleep_until(t);
         const Sample &smp = samples[i % samples.size()];
         m.frame_id = (uint32_t)i;
@@ -174,11 +205,13 @@ std::string run() {
     char res[1024];
     snprintf(res, sizeof res,
              "out=%s decoder=%s keys=[%s] in=%llu dec=%llu shown=%llu dropped=%llu fails=%d "
-             "decode_ms=%.2f/%.2f/%.2f present_ms=%.2f/%.2f/%.2f total_ms=%.2f/%.2f/%.2f latch_slack_ms=%.2f csv_lines=%d",
+             "decode_ms=%.2f/%.2f/%.2f present_ms=%.2f/%.2f/%.2f total_ms=%.2f/%.2f/%.2f latch_slack_ms=%.2f csv_lines=%d "
+             "marker_ok=%d marker_bad=%d first_bad=%lld",
              out.c_str(), st.decoder_name, st.keys_applied, (unsigned long long)st.frames_in,
              (unsigned long long)st.frames_decoded, (unsigned long long)st.frames_presented,
              (unsigned long long)st.frames_dropped, fails, st.decode_p50, st.decode_p95, st.decode_p99, st.present_p50,
-             st.present_p95, st.present_p99, st.total_p50, st.total_p95, st.total_p99, st.latch_slack_p50, lines);
+             st.present_p95, st.present_p99, st.total_p50, st.total_p95, st.total_p99, st.latch_slack_p50, lines,
+             g_mk.ok.load(), g_mk.bad.load(), (long long)g_mk.first_bad.load());
     swv_destroy(s);
     return res;
 }

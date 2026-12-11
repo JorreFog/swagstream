@@ -13,7 +13,7 @@ export PATH="${JAVA_HOME:?set JAVA_HOME}/bin:$PATH"
 mkdir -p "$out/apk/lib/arm64-v8a"
 "$cxx" -std=c++20 -O2 -g -fPIC -shared -Wall -Wextra -Wno-unused-parameter \
     -I"$video/include" "$video"/swv_*.cpp "$here/main.cpp" \
-    -landroid -lnativewindow -lmediandk -llog -static-libstdc++ -Wl,--no-undefined -Wl,-z,max-page-size=16384 \
+    -landroid -lnativewindow -lmediandk -lEGL -lGLESv3 -llog -static-libstdc++ -Wl,--no-undefined -Wl,-z,max-page-size=16384 \
     -o "$out/apk/lib/arm64-v8a/libswvtest.so"
 rm -rf "$out/classes" && mkdir -p "$out/classes" "$out/dex"
 "${JAVA_HOME:?set JAVA_HOME}/bin/javac" -source 11 -target 11 -nowarn -classpath "$jar" -d "$out/classes" \

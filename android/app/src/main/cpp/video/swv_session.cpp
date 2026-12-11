@@ -14,12 +14,14 @@
 #include <algorithm>
 #include <condition_variable>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <thread>
 
 #include "swag_video.h"
 #include "swv_internal.h"
+#include "swv_marker.h"
 
 using namespace swv;
 
@@ -108,6 +110,49 @@ struct swv_session {
     // clock + marker
     swv_to_host_fn to_host = nullptr;
     void *to_host_ctx = nullptr;
+    std::atomic<MarkerReader *> marker{nullptr};
+    swv_marker_fn marker_fn = nullptr;
+    void *marker_ctx = nullptr;
+    struct Hold { bool release_requested; int fence; };
+    std::mutex img_mu;
+    std::map<AImage *, Hold> marker_hold;  // images the marker reader still reads; release deferred
+
+    // Release an image back to the decoder once SurfaceFlinger's release fence allows it (and the marker
+    // reader, if any, is done with it).
+    void release_image(AImage *img, int fence) {
+        {
+            std::lock_guard<std::mutex> l(img_mu);
+            auto it = marker_hold.find(img);
+            if (it != marker_hold.end()) {
+                it->second = {true, fence};
+                return;
+            }
+        }
+        AImage_deleteAsync(img, fence);
+    }
+    void marker_done(uint32_t id, AImage *img, int bits) {
+        {
+            std::lock_guard<std::mutex> l(img_mu);
+            auto it = marker_hold.find(img);
+            if (it != marker_hold.end()) {
+                if (it->second.release_requested) AImage_deleteAsync(img, it->second.fence);
+                marker_hold.erase(it);
+            }
+        }
+        if (FrameRec *r = rec_if(id)) {
+            r->marker_bits = bits;
+            try_report_marker(id);
+        }
+    }
+    void try_report_marker(uint32_t id) {
+        FrameRec *r = rec_if(id);
+        if (!r || !marker_fn) return;
+        int bits = r->marker_bits.load();
+        int64_t p = r->present.load();
+        if (bits < 0 || p <= 0) return;
+        if (r->marker_reported.exchange(true)) return;
+        marker_fn(marker_ctx, id, (uint32_t)bits, r->decoded.load(), p);
+    }
 
     FrameRec &rec(uint32_t id) { return recs[id % recs.size()]; }
     FrameRec *rec_if(uint32_t id) {
@@ -171,7 +216,7 @@ void on_complete(void *ctx, ASurfaceTransactionStats *stats) {
         r->complete = t;
         r->latch = latch;
     }
-    if (c->prev) AImage_deleteAsync(c->prev, release_fd);
+    if (c->prev) s->release_image(c->prev, release_fd);
     else if (release_fd >= 0) close(release_fd);
     if (present_fd >= 0) {
         if (r) s->fence_push(c->id, present_fd, 1);
@@ -207,6 +252,16 @@ void on_image(void *ctx, AImageReader *reader) {
             }
         }
         s->frames_decoded++;
+        if (MarkerReader *mk = s->marker.load()) {
+            AHardwareBuffer *ahb = nullptr;
+            if (AImage_getHardwareBuffer(img, &ahb) == AMEDIA_OK && ahb) {
+                {
+                    std::lock_guard<std::mutex> l(s->img_mu);
+                    s->marker_hold[img] = {false, -1};
+                }
+                mk->push(id, img, ahb, fence >= 0 ? dup(fence) : -1);
+            }
+        }
         s->present_image(id, img, fence);
     }
     s->maybe_create_hint();
@@ -252,7 +307,7 @@ void swv_session::present_image(uint32_t id, AImage *img, int fence) {
     if ((cfg.flags & SWV_F_ONE_IN_FLIGHT) && uncommitted > 0) {
         if (stash) {
             if (FrameRec *r = rec_if(stash_id)) r->flags |= FR_DROPPED_BY_US;
-            AImage_deleteAsync(stash, stash_fence);
+            release_image(stash, stash_fence);
             frames_dropped++;
         }
         stash = img;
@@ -352,6 +407,7 @@ void swv_session::fence_loop() {
             r->decoded = t;
         } else {
             r->present = t;
+            try_report_marker(j.id);
         }
     }
 }
@@ -394,11 +450,18 @@ static bool configure_codec(swv_session *s, const std::vector<std::string> &decl
     AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_FRAME_RATE, c.fps);
     AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_MAX_INPUT_SIZE, std::max(2 << 20, c.width * c.height));
     AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_LOW_LATENCY, 1);
-    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_OPERATING_RATE, 32767);
+    std::string applied = "low-latency=1";
+    if (!(c.flags & SWV_F_NO_OPRATE)) {
+        AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_OPERATING_RATE, 32767);
+        applied += " operating-rate=32767";
+    }
+    if (c.flags & SWV_F_PRIO_REALTIME) {
+        AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_PRIORITY, 0);
+        applied += " priority=0";
+    }
     AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_STANDARD, c.hdr ? 6 : 1);   // BT2020 : BT709
     AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_TRANSFER, c.hdr ? 6 : 3);   // ST2084 : SDR_VIDEO
     AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_RANGE, 2);                  // limited
-    std::string applied = "low-latency=1 operating-rate=32767";
     s->fence_keys_sent = false;
     if (vendor) {
         struct { const char *k; bool fence; } keys[] = {
@@ -554,7 +617,17 @@ extern "C" void swv_set_clock(swv_session *s, swv_to_host_fn fn, void *ctx) {
     s->to_host_ctx = ctx;
 }
 
-extern "C" int swv_set_marker(swv_session *, int, int, int, int, swv_marker_fn, void *) { return -1; }
+extern "C" int swv_set_marker(swv_session *s, int x, int y, int cell_px, int cells, swv_marker_fn fn, void *ctx) {
+    if (!s || s->cfg.present_mode != SWV_PRESENT_SURFACECONTROL) return -1;
+    MarkerReader *old = s->marker.exchange(nullptr);
+    delete old;
+    if (!fn) return 0;
+    s->marker_fn = fn;
+    s->marker_ctx = ctx;
+    s->marker = new MarkerReader(x, y, cell_px, cells,
+                                 [s](uint32_t id, void *tok, int bits, int64_t) { s->marker_done(id, (AImage *)tok, bits); });
+    return 0;
+}
 
 extern "C" void swv_destroy(swv_session *s) {
     if (!s) return;
@@ -575,6 +648,7 @@ extern "C" void swv_destroy(swv_session *s) {
         for (int i = 0; i < 100 && s->outstanding_cb.load() > 0; i++) usleep(10000);
         if (s->outstanding_cb.load() > 0) SWV_LOGW("destroy: %d callbacks still outstanding", s->outstanding_cb.load());
     }
+    delete s->marker.exchange(nullptr);
     {
         std::lock_guard<std::mutex> l(s->sc_mu);
         if (s->stash) { AImage_delete(s->stash); s->stash = nullptr; }
@@ -625,7 +699,7 @@ extern "C" int swv_get_stats(swv_session *s, swv_stats *o) {
     uint64_t n_in = s->frames_in.load();
     int window = (int)std::min<uint64_t>(n_in, std::min<size_t>(1200, s->recs.size()));
     int64_t now = now_ns();
-    int shown_1s = 0, shown_total = 0, latched = 0;
+    int shown_1s = 0, shown_total = 0, sf_dropped = 0;
     for (int i = 0; i < window; i++) {
         uint32_t id = last - (uint32_t)i;
         FrameRec *r = s->rec_if(id);
@@ -633,7 +707,8 @@ extern "C" int swv_get_stats(swv_session *s, swv_stats *o) {
         int64_t ql = r->q_last.load(), d = r->decoded.load(), p = r->present.load(), tx = r->txn.load();
         int64_t start = r->rx_last.load() > 0 ? r->rx_last.load() : ql;
         if (ql > 0 && d > 0) dec.push_back((d - ql) / 1e6);
-        if (r->latch.load() > 0 && tx > 0) { slack.push_back((r->latch.load() - tx) / 1e6); latched++; }
+        if (r->latch.load() > 0 && tx > 0) slack.push_back((r->latch.load() - tx) / 1e6);
+        if (r->latch.load() < 0 && r->complete.load() > 0) sf_dropped++;  // SF replaced it before latch: never shown
         if (s->cfg.present_mode == SWV_PRESENT_SURFACECONTROL) {
             if (shown(s, id, *r)) {
                 shown_total++;
@@ -649,9 +724,8 @@ extern "C" int swv_get_stats(swv_session *s, swv_stats *o) {
     o->frames_decoded = s->frames_decoded.load();
     o->frames_presented = s->cfg.present_mode == SWV_PRESENT_SURFACECONTROL ? (uint64_t)shown_total
                                                                             : s->frames_presented.load();
-    o->frames_dropped = s->frames_dropped.load() +
-                        (s->cfg.present_mode == SWV_PRESENT_SURFACECONTROL && latched > shown_total
-                             ? (uint64_t)(latched - shown_total) : 0);
+    // SC: frames latched but replaced in the same SF commit (never on screen) + frames we dropped ourselves
+    o->frames_dropped = s->frames_dropped.load() + (uint64_t)sf_dropped;
     o->fps_presented = shown_1s;
     o->decode_p50 = pct(dec, .5); o->decode_p95 = pct(dec, .95); o->decode_p99 = pct(dec, .99);
     o->present_p50 = pct(pres, .5); o->present_p95 = pct(pres, .95); o->present_p99 = pct(pres, .99);
@@ -699,3 +773,32 @@ extern "C" int swv_dump_csv(swv_session *s, const char *path) {
     return lines;
 }
 
+
+extern "C" int swv_get_vsync(swv_session *s, swv_vsync *o) {
+    if (!s || !o) return -1;
+    memset(o, 0, sizeof(*o));
+    if (s->cfg.present_mode != SWV_PRESENT_SURFACECONTROL) return -1;
+    uint32_t last = s->last_id.load();
+    std::vector<double> margins, periods;
+    int64_t prev_latch = 0;
+    for (int i = 0; i < 64 && (int)margins.size() < 16; i++) {
+        FrameRec *r = s->rec_if(last - (uint32_t)i);
+        if (!r) continue;
+        int64_t l = r->latch.load(), tx = r->txn.load();
+        if (l <= 0 || tx <= 0) continue;
+        if (!o->last_latch_ns) o->last_latch_ns = l;
+        if (!o->last_present_ns && r->present.load() > 0) o->last_present_ns = r->present.load();
+        margins.push_back((double)(l - tx));
+        if (prev_latch && prev_latch != l) periods.push_back((double)(prev_latch - l));
+        prev_latch = l;
+    }
+    if (margins.empty()) return 0;
+    o->samples = (int32_t)margins.size();
+    o->margin_us = (int32_t)(pct(margins, .5) / 1000.0);
+    // consecutive latches are 1 (or more) periods apart: take the median of the 1-period ones
+    double nominal = 1e9 / std::max(1, s->cfg.fps);
+    std::vector<double> one;
+    for (double p : periods) if (p > nominal * 0.5 && p < nominal * 1.5) one.push_back(p);
+    o->period_ns = one.empty() ? (int64_t)nominal : (int64_t)pct(one, .5);
+    return 0;
+}
