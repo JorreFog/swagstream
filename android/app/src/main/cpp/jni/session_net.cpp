@@ -1,3 +1,4 @@
+#include <algorithm>
 // Protocol session = common/'s swag::ClientSession (one implementation with swag-recv) + the Android video core
 // (swag_video.h) + Oboe audio. Owner: android-app.
 #include "session.h"
@@ -64,6 +65,9 @@ public:
         c.panel_max_nits = uint16_t(p.panel_max_nits);
         c.panel_min_millinits = uint16_t(p.panel_min_millinits);
         c.audio_channels = uint8_t(p.audio_channels ? p.audio_channels : 2);
+        c.hdr_pref = HdrPref(std::clamp(p.hdr_pref, 0, 2));
+        c.panel_max_avg_nits = uint16_t(p.panel_avg_nits);
+        for (int i = 0; i < 8; ++i) c.panel_primaries[size_t(i)] = uint16_t(p.panel_primaries[i]);
         c.features = feat::kNack | feat::kFrameAckRef | feat::kTouch | feat::kAudioRedundancy | feat::kPhaseAlign;
         c.want_w = uint16_t(p.want_w); c.want_h = uint16_t(p.want_h); c.want_fps_mhz = uint32_t(p.want_fps_mhz);
 
@@ -77,6 +81,7 @@ public:
         };
         cb.on_state = [this](ClientSession::State s, const std::string& msg) { on_cs_state(s, msg); };
         cb.client_stats = [this] { return client_stats(); };
+        cb.on_hdr_metadata = [this](const HdrMetadataMsg& m) { on_hdr_metadata(m); };
         cb.on_rumble = [](const Rumble& r) { jni_rumble(r.pad_index, r.low, r.high, r.duration_ms); };
         cs_ = std::make_unique<ClientSession>(std::move(o), std::move(cb));
         run_thr_ = std::thread([this] {
@@ -263,13 +268,39 @@ private:
         {
             std::lock_guard lk(video_mu_);
             cfg_ = c;
-            hdr_active_ = c.transfer == 16;
+            hdr_active_ = c.hdr();
             have_cfg_video_ = true;
             recreate_video_locked();
         }
         std::lock_guard lk(cmu_);
         have_config_ = true;
         ccv_.notify_all();
+    }
+
+    static swv_hdr_meta to_swv_meta(const std::array<uint8_t, 24>& packed, uint16_t cll, uint16_t fall) {
+        swv_hdr_meta m{};
+        const MasteringDisplay md = MasteringDisplay::unpack(packed);
+        if (md.empty()) return m;
+        for (int i = 0; i < 3; ++i) {
+            m.primaries[i][0] = md.prim[size_t(2 * i)] * 0.00002f;
+            m.primaries[i][1] = md.prim[size_t(2 * i + 1)] * 0.00002f;
+        }
+        m.white[0] = md.prim[6] * 0.00002f; m.white[1] = md.prim[7] * 0.00002f;
+        m.max_mastering_nits = md.max_lum * 0.0001f; m.min_mastering_nits = md.min_lum * 0.0001f;
+        m.max_cll = cll; m.max_fall = fall;
+        return m;
+    }
+
+    void on_hdr_metadata(const HdrMetadataMsg& msg) {
+#ifdef SWAG_HAVE_VIDEO
+        std::lock_guard lk(video_mu_);
+        cfg_.mastering = msg.mastering; cfg_.max_cll = msg.max_cll; cfg_.max_fall = msg.max_fall;
+        if (!video_ || !cfg_.hdr()) return;
+        const swv_hdr_meta m = to_swv_meta(msg.mastering, msg.max_cll, msg.max_fall);
+        LOGI("HDR_METADATA cfg %u from frame %u: %.1f nits CLL %u FALL %u", msg.config_id, msg.from_frame,
+             m.max_mastering_nits, msg.max_cll, msg.max_fall);
+        if (m.max_mastering_nits > 0) swv_set_hdr_metadata(video_, &m);
+#endif
     }
 
     void recreate_video_locked() {
@@ -284,7 +315,12 @@ private:
         vc.width = cfg_.width; vc.height = cfg_.height;
         vc.fps = int(std::lround(cfg_.fps_mhz / 1000.0));
         vc.bit_depth = cfg_.bit_depth;
-        vc.hdr = cfg_.transfer == 16 ? 1 : 0;
+        vc.hdr = cfg_.hdr() ? 1 : 0;
+        vc.full_range = cfg_.full_range;
+        swv_hdr_meta hm = to_swv_meta(cfg_.mastering, cfg_.max_cll, cfg_.max_fall);
+        vc.hdr_meta = (vc.hdr && hm.max_mastering_nits > 0) ? &hm : nullptr;
+        LOGI("video config: hdr %d full_range %d mastering %.1f-%.4f nits CLL %.0f FALL %.0f", vc.hdr, vc.full_range,
+             hm.max_mastering_nits, hm.min_mastering_nits, hm.max_cll, hm.max_fall);
         vc.present_mode = SWV_PRESENT_SURFACECONTROL;
         video_ = swv_create(&vc);
         if (!video_) { LOGW("swv_create failed"); return; }

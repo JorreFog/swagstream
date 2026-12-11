@@ -27,7 +27,9 @@ struct ConnectParams {
     int want_w = 1920, want_h = 1080, want_fps_mhz = 120000;
     int codec = 1, bit_depth = 10, bitrate_kbps = 0, hdr = 0;
     int panel_max_nits = 0, panel_min_millinits = 0, audio_channels = 2;
-    int panel_avg_nits = 0;   // not in CLIENT_CAPS v0 yet (requested from host-session-net)
+    int panel_avg_nits = 0;
+    int hdr_pref = 0;                 // 0 Auto, 1 On, 2 Off
+    int panel_primaries[8] = {};      // R,G,B,W x/y, 0.00002 units
 };
 
 enum class SessionState : int { Connecting = 0, Streaming = 1, Reconnecting = 2, Ended = 3 };

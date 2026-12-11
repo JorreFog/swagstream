@@ -172,6 +172,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             ((hdrCaps?.desiredMinLuminance ?: 0f) * 1000f).toInt(),
             if (settings.audio) 2 else 0,
             (hdrCaps?.desiredMaxAverageLuminance ?: 0f).toInt(),
+            settings.hdrMode.ordinal,            // HdrPref: 0 Auto, 1 On, 2 Off
+            *panelPrimaries(),                   // R,G,B,W x/y in 0.00002 units, 0 = unknown
         )
         connectThread = Thread({
             val s = NativeBridge.sessionConnect(addr, port, ClientIdentity.id(this),
@@ -259,6 +261,13 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private fun releaseWifiLocks() {
         wifiLL?.takeIf { it.isHeld }?.release(); wifiHP?.takeIf { it.isHeld }?.release()
+    }
+
+    /** Panel gamut from the preferred wide-gamut colour space (Display P3 on the Odin), PROTOCOL Chromaticities order. */
+    private fun panelPrimaries(): IntArray {
+        val cs = display?.preferredWideGamutColorSpace as? android.graphics.ColorSpace.Rgb ?: return IntArray(8)
+        val p = cs.getPrimaries(FloatArray(6)); val w = cs.getWhitePoint(FloatArray(2))
+        return (p.toList() + w.toList()).map { (it / 0.00002f).toInt().coerceIn(0, 50000) }.toIntArray()
     }
 
     @Suppress("DEPRECATION")
