@@ -178,7 +178,9 @@ int main(int argc, char** argv) {
         nanosleep(&ts, nullptr);
         if (max_frames && done_frames >= max_frames) break;
         if (!max_frames && now_ns() - t0 > int64_t(seconds * 1e9)) break;
-        if (!vp->stats().describe.empty() && done_frames == 0 && now_ns() - t0 > 3000000000ll) {
+        static bool warned = false;
+        if (!warned && done_frames == 0 && now_ns() - t0 > 3000000000ll) {
+            warned = true;
             fprintf(stderr, "no frames after 3 s (static screen on the plug? nothing moving -> no commits)\n");
         }
     }

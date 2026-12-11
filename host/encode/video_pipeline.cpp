@@ -371,6 +371,7 @@ public:
         int64_t last_fb = kms->poll_fb_id();
         double credit = 1.0;
         int64_t last_t = mono_ns();
+        const bool limit = kms->mode().refresh_hz > double(cfg.fps) * 1.05;
         while (running) {
             int64_t detect = 0;
             int64_t fb = kms->wait_fb_change(last_fb, cfg.poll_hz, 100000000ll, &detect);
@@ -382,7 +383,9 @@ public:
             last_fb = fb;
             credit = std::min(1.0, credit + double(detect - last_t) / double(period));
             last_t = detect;
-            if (credit < 0.95) {
+            // Only rate-limit when the plug refreshes faster than the stream (e.g. 240 Hz plug, 120 fps
+            // stream); at equal rates commit jitter must not cost frames.
+            if (limit && credit < 0.95) {
                 std::lock_guard<std::mutex> l(mu);
                 dropped++;
                 continue;
