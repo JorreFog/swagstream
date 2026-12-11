@@ -184,6 +184,51 @@ p50 was 1.92 ms at this stream's rate (`android-video/hdr_host_pattern_probe.txt
 Test 4 on the client therefore matches the host: the 1000-nit patch arrives as PQ 640 (418.9 nits) and
 graphics white as 573 (203.7 nits).
 
+### Is the panel really in HDR mode? (`mIsHdrLayerPresent=false`) — yes, in the Qualcomm display pipeline; brightness is not boosted
+
+These were measured on 2026-12-11 at 19:28-19:30, at the user's brightness (system setting 127, window
+override none). The Qualcomm composer (SDM) dump inside `dumpsys SurfaceFlinger` shows the state of the
+display's colour pipeline, and it follows our layer:
+
+| what is on screen | SDM `Current Color Mode` | `current dynamic_range` |
+|---|---|---|
+| SDR stream (V0_BT709) | gamut 255 gamma 255 intent 65535 (no override) | SDR |
+| HDR stream, BT2020_PQ (full) or BT2020_ITU_PQ (limited) | gamut 12 gamma 1 intent 1 | **HDR** |
+
+The SDM block also reports `HDR Panel:true`. While HDR is up, the hardware composer gets our layer as a
+DEVICE overlay with dataspace 0x11c60000 (BT.2020 / ST2084 / limited range). The display engine then switches
+its colour mode to HDR. In other words, the PQ-to-panel mapping happens in the display hardware, not in
+SurfaceFlinger's GPU path. `check_hdr_sf.sh` now also requires the SDM `Dynamice_range HDR` line (sic) for a
+PASS (`android-video/hdr_sf_check_limited.txt`).
+
+`mIsHdrLayerPresent=false` belongs to DisplayManager, not to the panel. It is the HDR-layer listener that the
+framework uses for HBM / HDR brightness boost. This firmware has no HBM-for-HDR configuration
+(`mRefreshRateInHbmHdr: 0`, no HDR brightness entries in `DisplayDeviceConfig`), so that flag never changes.
+
+**Brightness behaviour.** The backlight register `/sys/class/backlight/panel0-backlight/brightness` was
+sampled every 0.5 s through an SDR -> HDR -> SDR run (`android-video/hdr_backlight_trace.txt`). It stayed at
+126/255 the whole time, and `Display Brightness` stayed at 0.496 (`SdrBrightness` the same). Android does not
+raise the backlight when HDR appears.
+
+So HDR highlights are rendered relative to the user's current brightness, by the display engine's HDR mode,
+not at a boosted panel level. In practice HDR looks best with the system brightness near maximum. This is
+expected behaviour on this firmware, not a bug in our path. Whether the display engine's mapping is
+"correct" can only be judged by eye (test 5).
+
+### Fix: the layer dataspace now carries the stream's range
+
+android-app reported that SurfaceFlinger showed "Full range" for our HDR layer. They were right: the NDK's
+`ADATASPACE_BT2020_PQ` (0x09c60000) is full range. The client now builds the dataspace from its parts:
+
+- `full_range=0` (the default): HDR = BT2020 | ST2084 | LIMITED, shown as `BT2020_ITU_PQ`, 0x11c60000.
+  SDR = BT709 | SMPTE_170M | LIMITED, shown as `V0_BT709`.
+- `full_range=1`: the same with RANGE_FULL.
+
+The probe codes are unchanged (Y 167 / 509 / 640 exact). The layer is still a DEVICE overlay (no GPU
+fallback) and latency is unchanged: decode p50 2.91 ms, total p50 17.27 ms with no phase lock (`h_itu`).
+Before this fix, limited-range HDR streams were expanded as if full range, which lifted blacks and
+compressed highlights on screen.
+
 ### Test 6, client half: SDR fallback + switching mid-session — PASS
 
 The run was HDR -> SDR -> HDR (8 s each) on the same SurfaceView window, with `swv_destroy` + `swv_create`

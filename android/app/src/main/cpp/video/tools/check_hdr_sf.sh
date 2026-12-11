@@ -9,18 +9,22 @@ layer="$(grep -A30 -E "^\* Layer .*\(${name}#" <<<"$dump" | grep -m1 -oE 'datasp
 hwc="$(grep -E 'HWC layers:' -A40 <<<"$dump" | grep -A1 -E "^ ${name}#" | tail -1)"
 hwc2="$(grep -m1 -E 'name: +ImageReader' <<<"$dump" | grep -oE 'composition: [A-Za-z/]+ .*format: +[A-Z0-9_]+ +dataspace:0x[0-9a-f]+')"
 caps="$(grep -m1 -oE 'HWC Support: .*' <<<"$dump")"
+# Qualcomm SDM composer state: switches to "Dynamice_range HDR" (sic) while an HDR layer is on screen
+sdm="$(grep -m1 -oE 'Current Color Mode: .*' <<<"$dump")"
 echo "layer:   ${layer:-<not found>}"
 echo "hwc:     $(sed 's/  */ /g' <<<"$hwc")"
 echo "hwc buf: ${hwc2:-<not found>}"
 echo "display: $caps"
+echo "sdm:     ${sdm:-<not found>}"
 ok=1
 if [ "$expect" = hdr ]; then
-  grep -q 'dataspace=BT2020_PQ' <<<"$layer" || ok=0
+  grep -qE 'dataspace=BT2020_(ITU_)?PQ' <<<"$layer" || ok=0
   grep -qE 'hdr metadata types=[1-9]' <<<"$layer" || ok=0
-  grep -q 'dataspace:0x09c60000' <<<"$hwc2" || ok=0
+  grep -qE 'dataspace:0x(09|11)c60000' <<<"$hwc2" || ok=0   # BT2020/ST2084, full or limited range
+  grep -q 'Dynamice_range HDR' <<<"$sdm" || ok=0
 else
   grep -qE 'dataspace=(BT709|V0_BT709|BT2020_PQ)' <<<"$layer" || true
-  grep -q 'dataspace=BT2020_PQ' <<<"$layer" && ok=0
+  grep -qE 'dataspace=BT2020_(ITU_)?PQ' <<<"$layer" && ok=0
 fi
 grep -q 'DEVICE' <<<"$hwc" || ok=0
 [ $ok = 1 ] && echo "PASS ($expect)" || echo "FAIL ($expect)"

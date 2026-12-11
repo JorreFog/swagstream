@@ -1,0 +1,6 @@
+layer:   dataspace=BT2020_ITU_PQ (298188800) hdr metadata types=1
+hwc:      rel 1 | 0 | 0 | DEVICE | ROT_90 | 0 0 1080 1920 | 0.0 0.0 1920.0 1080.0 | 120.00 Hz ExactOrMultiple SeamedAndSeamless [*]
+hwc buf: composition: Device/Device alpha: 255 format:   Y_CBCR_420_TP10_UBWC dataspace:0x11c60000
+display: HWC Support: wideColorGamut=true hdr10plus=false hdr10=true hlg=true dv=false metadata=3 
+sdm:     Current Color Mode: gamut 12 gamma 1 intent 1 Dynamice_range HDR
+PASS (hdr)

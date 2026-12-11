@@ -1,0 +1,52 @@
+3730.645 bl=0
+ Display Brightness=-1.0  Display SdrBrightness=-1.0  mIsHdrLayerPresent=false 
+3731.511 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false 
+3732.021 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false 
+3732.580 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16749)
+3733.111 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16749)
+3733.647 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16749)
+3734.169 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16749)
+3734.692 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16749)
+3735.219 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16749)
+3735.742 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16749)
+3736.270 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16749)
+3736.793 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16749)
+3737.317 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16749)
+3737.840 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16749)
+3738.365 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16749)
+3738.895 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16749)
+3739.417 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16749)
+3739.933 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16752)
+3740.407 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16752)
+3740.888 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16752)
+3741.361 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16752)
+3741.837 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16752)
+3742.312 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16752)
+3742.786 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16752)
+3743.263 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16752)
+3743.739 bl=126
+ Display Brightness=0.49606296  Display SdrBrightness=0.49606296  mIsHdrLayerPresent=false (swagvideo#16752)

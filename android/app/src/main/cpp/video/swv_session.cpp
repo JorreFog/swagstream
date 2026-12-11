@@ -44,6 +44,14 @@ const char *ll_name_of(int codec) {
     }
 }
 
+// Dataspace of the decoded buffers. Note: the NDK's ADATASPACE_BT2020_PQ is FULL range (0x09c60000); streams
+// are limited range unless STREAM_CONFIG.full_range, so build the value from its parts.
+int32_t stream_dataspace(const swv_config &c) {
+    const int32_t range = c.full_range ? ADATASPACE_RANGE_FULL : ADATASPACE_RANGE_LIMITED;
+    if (c.hdr) return ADATASPACE_STANDARD_BT2020 | ADATASPACE_TRANSFER_ST2084 | range;
+    return ADATASPACE_STANDARD_BT709 | ADATASPACE_TRANSFER_SMPTE_170M | range;
+}
+
 void raise_thread_priority(const char *what) {
     // -10 is what Android's THREAD_PRIORITY_URGENT_DISPLAY (-8) / audio (-16..-19) range allows for apps.
     int r = setpriority(PRIO_PROCESS, 0, -10);
@@ -353,7 +361,7 @@ void swv_session::present_image(uint32_t id, AImage *img, int fence) {
         ASurfaceTransaction_setVisibility(txn, sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
         ASurfaceTransaction_setZOrder(txn, sc, 1);
         ASurfaceTransaction_setBufferTransparency(txn, sc, ASURFACE_TRANSACTION_TRANSPARENCY_OPAQUE);
-        ASurfaceTransaction_setBufferDataSpace(txn, sc, cfg.hdr ? ADATASPACE_BT2020_PQ : ADATASPACE_BT709);
+        ASurfaceTransaction_setBufferDataSpace(txn, sc, (ADataSpace)stream_dataspace(cfg));
         ASurfaceTransaction_setFrameRateWithChangeStrategy(txn, sc, (float)cfg.fps,
                                                            ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
                                                            ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS);
@@ -598,7 +606,7 @@ extern "C" swv_session *swv_create(const swv_config *cfg) {
         if (!s->sc) { SWV_LOGE("ASurfaceControl_createFromWindow failed"); swv_destroy(s); return nullptr; }
         out_window = s->reader_window;
     } else {
-        ANativeWindow_setBuffersDataSpace(s->window, cfg->hdr ? ADATASPACE_BT2020_PQ : ADATASPACE_BT709);
+        ANativeWindow_setBuffersDataSpace(s->window, stream_dataspace(*cfg));
         ANativeWindow_setFrameRateWithChangeStrategy(s->window, (float)s->cfg.fps,
                                                      ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
                                                      ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS);
