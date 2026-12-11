@@ -339,6 +339,46 @@ cursor compositing PASS (worst 1.8 codes, tolerance 6.0)   (frames 10, 40, 90)
 owner's mouse or a streaming session with mouse injection. An NV12 video overlay plane is also not handled
 (only RGB formats import). mpv `--vo=dmabuf-wayland` cannot run on NVIDIA here, so I could not produce one.
 
+## 6d. vsync'd (FIFO) apps at ~30 fps — 2026-12-11 20:00–20:07
+
+Tools: `swag-kmsprobe HDMI-A-1 2` (fb-change intervals on the plug primary plane, read-only), app fps counters, KWin scripts only to place my own test windows (pointer untouched). Clips: 120 fps counter clip, mpv `--no-config` (gpu-next, FIFO by default).
+
+**(a) DP-2 (windowed only, no settings changed):**
+- glxgears (GL, vsync) on DP-2: `1201 frames in 5.0 seconds = 240.160 FPS` (DP-2 is 240 Hz) -> not affected.
+- vkcube (Vulkan FIFO) on DP-2: 960 frames in 4.14 s ≈ 232 fps incl. startup -> not affected.
+- **Untested:** fullscreen on DP-1/DP-2. That is the case that breaks on the plug (below), and it would cover the owner's screen, so I did not run it.
+
+**(b) Plug matrix. mpv FIFO, fb-change interval p50/p99:**
+
+| VRR policy | HDR | fullscreen | windowed |
+|---|---|---|---|
+| Never | off | 33.25 / 41.75 ms (~30 fps) | (window did not land on the plug, no data) |
+| Never | on | 33.26 / 41.84 ms (~30 fps) | 8.29 / 9.16 ms (120) |
+| Automatic | off | 34.50 / 36.73 ms (~29 fps) | 8.29 / 9.61 ms (120) |
+| Automatic | on | 34.27 / 34.76 ms (~29 fps) | 8.27 / 8.50 ms (120) |
+
+- Windowed vkcube and glxgears on the plug: 120.05 fps and `604 frames in 5.0 seconds = 120.677 FPS`.
+- vkcube forced fullscreen on the plug (KWin script): 25.8 fps.
+- Fullscreen mpv with `--vulkan-swap-mode=mailbox`: 8.26 ms (120).
+- `fifo-relaxed`: 34.5 ms.
+- **Decisive check:** fullscreen FIFO mpv plus a small keep-above window on top, which forces KWin to composite instead of direct scanout: p50 8.268 ms p99 16.749 ms -> 120 fps again.
+- **Conclusion:** the regression is **FIFO + fullscreen direct scanout** on the plug. It does not depend on VRR policy or HDR. Composited FIFO and fullscreen mailbox are fine.
+
+**(c) vblank=1:**
+- `journalctl --user -b | grep -i kwin`: 0 lines matching vblank/pageflip/timeout.
+- The kernel log has only nvidia-drm "Infoframe changed" lines from the HDR toggles.
+- So there are no flip timeouts. The ~33 ms looks like FIFO release waiting about 2 extra refresh cycles on the direct-scanout path, a pacing problem rather than a hang.
+- **vblank=1 is the prime suspect but NOT proven.** It is the only driver change since the reboot, and VRR/HDR are ruled out. Proof needs vblank=0, which means a reboot and is the owner's call.
+- Pre-reboot I have no fullscreen-FIFO measurement on the plug, so I cannot show "before" numbers.
+
+**Not changed:**
+- Plug restored to 1080p120, 6851,1372, VRR Automatic, HDR off.
+- DP-1/DP-2 not touched.
+
+**Workarounds, untested in games:**
+- In-game vsync off or mailbox (via a frame limiter).
+- Anything that stops direct scanout, e.g. an overlay window.
+
 ## 7. Not yet measured / next
 
 - Predictive polling around the vblank; FIFO-on-plug 30 fps check with a real game.
