@@ -137,3 +137,49 @@ restarted in 223.8 ms, frame ids continue at 584` -> client `STREAM_CONFIG 2 ...
 Discovery: works. Broadcasts from the Odin reach the PC on 9901 both as 192.168.50.255 and 255.255.255.255 (verified
 with a listener using IP_PKTINFO); the earlier "no discovery" was swagstreamd having exited (another process stopped it),
 not ufw. The host list now also detects a stale pair key (same address, different host id) and shows "Needs pairing".
+
+
+## After the second reboot (2026-12-11 20:31-20:38, main @ 837aa35)
+
+Scripts are now in the repo: `android/tools/run-host.sh` (exactly one swagstreamd, refuses if 9900/9901 are taken or the
+owner HDR check is in progress, stops only its own PID), `android/tools/harness/odin-run.sh` (one harness run, pulls the
+CSVs, screen off after) and `android/tools/harness/summary.py`. Host identity: the default config dir
+(`~/.config/swagstream`) that the owner paired during the eye check.
+
+**Rejected-host message:** swagstreamd with the same host id but an empty client list -> the stream screen shows
+"Host rejected this device (re-pair?) (not paired with this host)" and the host list shows "Host rejected this device
+(re-pair?)" instead of "Needs pairing"; it clears on the next successful stream (verified by screenshot). Bonus find:
+my scratch host config (id 612c...) then rejected the Odin with BadMac, because the owner had re-paired the Odin with
+the default host (id 58c9...): the stored key belonged to a different host identity at the same address.
+
+**60 s SDR runs with --cc-csv, phase alignment on vs --no-phase** (test pattern, harness 250 ms x 240; data
+`docs/results/data/android-app/phase_{on,off}/`: harness/frames/host_timing/cc CSVs + host log):
+
+| | phase on | --no-phase |
+|---|---|---|
+| VSYNC_REPORTs sent (one per latched frame) | 3599 | 2623 |
+| harness samples detected | 107 / 194 | 76 / 194 |
+| input -> photon p50 / p95 (detected samples) | 28.29 / 34.66 | 29.38 / 43.01 |
+| capture -> photon p50 / p95 (shown frames) | 19.34 / 23.09 | 19.24 / 23.27 |
+| decoded -> latch p50 | 4.18 | 4.24 |
+| frames shown / received | 3765 / 7398 | 2714 / 7409 |
+
+Not a phase A/B yet: the host cannot move the test-pattern frame clock until host-capture-encode adds
+`VideoPipeline::shift_phase` (swagstreamd only uses it once it exists), and both runs are cut short by a client stall.
+
+**BLOCKER found (android-video, client video path): presentation stops after a network gap.** In both runs video
+stops reaching the screen ~25-35 s in and never recovers for the rest of the session, while frames keep
+arriving and decoding:
+- phase on: frame 4076 is the last one latched; the next frame arrived 107 ms late (q_first 863 ms -> 970 ms). From
+  frame 4077 on SurfaceFlinger never latches again (latch -1). From frame 4089 on the codec still outputs
+  (codec_out set) but no image is acquired (image_ns 0, decoded 0) until the session ends: the ImageReader/SC buffers
+  are never released.
+- Host stats agree: `client fr rx 7152 dec 4080 pres 0`. No error in logcat.
+- --no-phase run: same pattern at ~2900 frames.
+The earlier 50 s runs at ~20-30 Mbit/s did not hit it; these ran at ~61 Mbit/s with the 250 Mbit/s pacing floor.
+
+**Test 6 on the set_color path (host live switch):** 4 toggles HDR->SDR->HDR->SDR->HDR in one session:
+- host: `colour mode N: live switch in 0.00 ms (IDR next)`, new config from the next frame (550, 1017, 1482, 1949).
+- client: REQUEST_CONFIG -> STREAM_CONFIG in 10-15 ms; decoder re-created and `session up` 69-75 ms after the request
+  (was 224/246 ms of host restart before).
+- The remaining ~60 ms is the client tearing down and re-creating the decoder.
