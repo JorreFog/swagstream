@@ -159,6 +159,31 @@ int swv_stats_line(swv_session *s, char *buf, size_t n);
 /* Write all records in the ring to CSV (header + one line per frame). Returns lines written or <0. */
 int swv_dump_csv(swv_session *s, const char *path);
 
+
+/* ---- HDR brightness (owner eye test 2026-12-11: HDR far darker than SDR) ------------------------------------
+ * Measured on the Odin 2 Portal (docs/results/hdr.md, "HDR brightness"): Android 13 here never raises the
+ * backlight for HDR, and the display engine renders PQ relative to the current backlight, so at a normal
+ * slider position even PQ 1000 is dimmer than SDR white. Fix, in three parts:
+ *  1. while an HDR stream is on screen the app sets its window brightness (LayoutParams.screenBrightness)
+ *     to hdr_window_brightness (1.0) and restores BRIGHTNESS_OVERRIDE_NONE for SDR / on exit;
+ *  2. the host maps SDR / graphics white (203-nit reference) to sdr_white_pq_nits and rolls highlights off
+ *     up to peak_pq_nits (client sends both in CLIENT_CAPS, re-sent when the slider moves);
+ *  3. the app draws its own SDR overlays (menu, stats) scaled by overlay_scale_* while boosted, so they do not
+ *     get brighter than at the user's slider.
+ * slider = the user's brightness 0..1 (Settings.System.SCREEN_BRIGHTNESS 0..255 -> (v-1)/254 on Android 13). */
+typedef struct swv_hdr_display_target {
+    float slider;                /* input echo */
+    float hdr_window_brightness; /* window brightness to use while HDR is shown (1.0) */
+    float sdr_white_rel;         /* user's SDR white light relative to the panel at hdr_window_brightness */
+    float sdr_white_pq_nits;     /* PQ signal level (nits) the boosted panel shows as bright as the user's SDR white */
+    float peak_pq_nits;          /* highest PQ level that still gets brighter on this panel (highlight target) */
+    float overlay_scale_linear;  /* multiply our SDR overlays' LINEAR-light colour by this while boosted */
+    float overlay_scale_srgb;    /* the same as a factor on sRGB-encoded colour / alpha over black (^1/2.2) */
+    int model;                   /* 1 = Odin 2 Portal measurements, 0 = generic fallback */
+} swv_hdr_display_target;
+/* Fills out for the given slider position. Pure function (no device access); cheap, call on every change. */
+int swv_hdr_display_target_for(float slider, swv_hdr_display_target *out);
+
 #ifdef __cplusplus
 }
 #endif

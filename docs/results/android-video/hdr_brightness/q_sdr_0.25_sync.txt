@@ -1,0 +1,2 @@
+159275.017 21472 21472 I psamp   : u=4748769.42
+159275.685 21593 21634 I swvtest : feeding 1440 frames at 120 fps, parts=1
