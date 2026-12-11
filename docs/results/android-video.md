@@ -113,11 +113,20 @@ lock. The 1-second window covers only one phase, so the comparison is weak.
 11. **Marker detection:** a GPU readback of a 64x64 cell in the decoded buffer read 1175/1175 frames
     correctly on a clip whose marker toggles every 24 frames (c_marker).
 
+12. **Per-slice input (`BUFFER_FLAG_PARTIAL_FRAME`) is broken on c2.qti (SM8550).** A 4-slice clip was fed as 4
+    parts over 2 ms. The decoder emitted a separate picture for each input buffer (3350 output images for 1440
+    frames) and the image on screen was corrupt (`android-video/partial_frame_corruption.png`). The "gain" it
+    appeared to give (total -1 ms) came from showing incomplete pictures. `swv_submit` with `SWV_IN_PARTIAL` now
+    copies each part into one decoder input buffer as it arrives and queues the buffer with the last part. The
+    picture is then correct (`partial_frame_fixed_ok.png`), with the same latency as queueing the whole AU at
+    the end (rx_last -> present p50 16.00 vs 15.88 ms, f_parts2 vs f_accum on a 99 Mbit/s 4-slice x265 clip).
+    This matches research 02 §3.5: there is no sub-frame decode on kalama. Sub-frame gains need column stripes
+    (separate decoders) instead.
+
 ## Not measured yet / caveats
 
 - Network arrival (rx first/last packet), the host clock mapping and input->photon all need the real host.
   `swv_set_clock` and the CSV `present_host_ns` column exist but are untested.
-- Partial-frame feeding (`SWV_IN_PARTIAL`, test-app `parts=N`) is implemented and untested on the device.
 - HDR10 output has not been tested yet.
 - The phase-lock numbers come from a client-side emulation. A host-side loop adds network jitter to the
   arrival time.

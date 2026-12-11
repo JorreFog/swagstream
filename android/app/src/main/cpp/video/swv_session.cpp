@@ -70,6 +70,9 @@ struct swv_session {
     std::condition_variable in_cv;
     std::deque<int32_t> free_inputs;
     std::atomic<bool> dead{false};
+    int32_t pend_idx = -1;   // input buffer being filled with the parts of frame pend_id (submit thread only)
+    uint32_t pend_id = 0;
+    size_t pend_len = 0;
 
     // telemetry ring
     std::vector<FrameRec> recs;
@@ -243,6 +246,12 @@ void on_image(void *ctx, AImageReader *reader) {
         AImage_getTimestamp(img, &ts);
         uint32_t id = (uint32_t)(ts / 1000);
         if (FrameRec *r = s->rec_if(id)) {
+            if (r->image.load() > 0) {
+                static std::atomic<int> dup_logs{0};
+                if (dup_logs++ < 10)
+                    SWV_LOGW("frame %u: another output image %.2f ms after the first (q_first->now %.2f ms)", id,
+                             (t - r->image.load()) / 1e6, (t - r->q_first.load()) / 1e6);
+            }
             r->image = t;
             if (fence >= 0) {
                 r->flags |= FR_HAD_FENCE;
@@ -575,38 +584,51 @@ extern "C" int swv_submit(swv_session *s, const swv_frame_meta *meta, const uint
         if (meta->rx_last_ns) r.rx_last = meta->rx_last_ns;
         if (flags & SWV_IN_KEYFRAME) r.flags |= FR_KEY;
     }
-    int32_t idx = -1;
-    {
+    // Parts of one access unit are copied into ONE input buffer as they arrive and queued with the last part.
+    // Queueing them as separate BUFFER_FLAG_PARTIAL_FRAME buffers is broken on c2.qti (SM8550): the decoder
+    // emits a picture per input buffer and the output is visibly corrupt (docs/results/android-video.md).
+    if (s->pend_idx >= 0 && (s->pend_id != id || (flags & SWV_IN_CODEC_CFG))) {
+        // previous frame never got its last part: drop it
+        SWV_LOGW("frame %u incomplete (%zu bytes), dropped", s->pend_id, s->pend_len);
+        AMediaCodec_queueInputBuffer(s->codec, s->pend_idx, 0, 0, (uint64_t)s->pend_id, 0);
+        s->pend_idx = -1;
+    }
+    if (s->pend_idx < 0) {
         std::unique_lock<std::mutex> l(s->in_mu);
         if (!s->in_cv.wait_for(l, std::chrono::milliseconds(20),
                                [&] { return !s->free_inputs.empty() || s->dead.load(); }))
             return -2;
         if (s->dead.load()) return -1;
-        idx = s->free_inputs.front();
+        s->pend_idx = s->free_inputs.front();
         s->free_inputs.pop_front();
+        s->pend_id = id;
+        s->pend_len = 0;
     }
+    int32_t idx = s->pend_idx;
     size_t cap = 0;
     uint8_t *buf = AMediaCodec_getInputBuffer(s->codec, idx, &cap);
-    if (!buf || cap < len) {
-        SWV_LOGE("input buffer %d too small (%zu < %zu)", idx, cap, len);
+    if (!buf || cap < s->pend_len + len) {
+        SWV_LOGE("input buffer %d too small (%zu < %zu)", idx, cap, s->pend_len + len);
         AMediaCodec_queueInputBuffer(s->codec, idx, 0, 0, (uint64_t)id, 0);
+        s->pend_idx = -1;
         return -1;
     }
-    memcpy(buf, data, len);
-    uint32_t qf = 0;
-    if (flags & SWV_IN_CODEC_CFG) qf |= AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG;
-    if (flags & SWV_IN_PARTIAL) qf |= AMEDIACODEC_BUFFER_FLAG_PARTIAL_FRAME;
-    int64_t tq = now_ns();
-    media_status_t st = AMediaCodec_queueInputBuffer(s->codec, idx, 0, len, (uint64_t)id, qf);
-    if (st != AMEDIA_OK) { SWV_LOGE("queueInputBuffer %d", st); return -1; }
+    memcpy(buf + s->pend_len, data, len);
+    s->pend_len += len;
     if (!(flags & SWV_IN_CODEC_CFG)) {
-        if (r.q_first.load() == 0) r.q_first = tq;
-        if (!(flags & SWV_IN_PARTIAL)) {
-            r.q_last = tq;
-            if (r.rx_last.load() == 0) r.rx_last = t0;
-        }
         r.bytes += (uint32_t)len;
         r.parts++;
+        if (r.q_first.load() == 0) r.q_first = now_ns();  // first part copied into the decoder's buffer
+    }
+    if (flags & SWV_IN_PARTIAL) return 0;
+    uint32_t qf = (flags & SWV_IN_CODEC_CFG) ? AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG : 0;
+    int64_t tq = now_ns();
+    media_status_t st = AMediaCodec_queueInputBuffer(s->codec, idx, 0, s->pend_len, (uint64_t)id, qf);
+    s->pend_idx = -1;
+    if (st != AMEDIA_OK) { SWV_LOGE("queueInputBuffer %d", st); return -1; }
+    if (!(flags & SWV_IN_CODEC_CFG)) {
+        r.q_last = tq;
+        if (r.rx_last.load() == 0) r.rx_last = t0;
     }
     return 0;
 }

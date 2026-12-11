@@ -147,6 +147,7 @@ std::string run() {
     g_mk.ok = 0; g_mk.bad = 0; g_mk.first_bad = -1;
     if (argi("marker", 0)) TLOG("marker armed: %d", swv_set_marker(s, w - 96, 32, 64, 1, on_marker, nullptr));
     int secs = argi("secs", 20), parts = argi("parts", 1), spread_us = argi("spread_us", 1000);
+    int accumulate = argi("accumulate", 0);
     int64_t period = 1000000000LL / fps;
     swv_frame_meta m{};
     if (!csd.empty() && cfg.codec != SWV_CODEC_AV1) {
@@ -183,8 +184,14 @@ std::string run() {
             bool last = k + 1 == ps.size();
             if (k > 0) sleep_until(t + (int64_t)spread_us * 1000 * (int64_t)k / (int64_t)(ps.size() - 1));
             if (last) m.rx_last_ns = swv::now_ns();
-            int r = swv_submit(s, &m, smp.d.data() + ps[k].first, ps[k].second,
+            int r = 0;
+            if (accumulate) {
+                // same arrival times, but the whole AU is queued only when its last part "arrived"
+                if (last) r = swv_submit(s, &m, smp.d.data(), smp.d.size(), smp.key ? SWV_IN_KEYFRAME : 0);
+            } else {
+                r = swv_submit(s, &m, smp.d.data() + ps[k].first, ps[k].second,
                                (smp.key ? SWV_IN_KEYFRAME : 0) | (last ? 0 : SWV_IN_PARTIAL));
+            }
             if (r < 0 && ++fails < 10) TLOG("submit %lld part %zu -> %d", (long long)i, k, r);
         }
         if (t >= next_log) {
