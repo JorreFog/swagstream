@@ -143,6 +143,23 @@ struct swv_session {
 
     // Release an image back to the decoder once SurfaceFlinger's release fence allows it (and the marker
     // reader, if any, is done with it).
+    // Image-reader starvation recovery (freeze after a network gap, android-app 2026-12-11): when a burst leaves
+    // maxImages images in flight, acquireNextImage fails with MAX_IMAGES_ACQUIRED and the reader's listener never
+    // fires again for buffers that are already queued -> permanent freeze. The next image release re-runs the drain.
+    std::mutex drain_mu;
+    std::atomic<bool> starved{false}, drain_req{false};
+    std::atomic<uint64_t> starved_events{0}, burst_dropped{0};
+    void request_drain() {
+        if (!starved.exchange(false)) return;
+        { std::lock_guard<std::mutex> l(o_mu); drain_req = true; }
+        o_cv.notify_one();
+    }
+    std::atomic<int64_t> dbg_acq{0}, dbg_del{0};  // images acquired / given back (starvation log)
+    void dbg_delete(AImage *img, int fence) {
+        dbg_del++;
+        AImage_deleteAsync(img, fence);
+        request_drain();
+    }
     void release_image(AImage *img, int fence) {
         {
             std::lock_guard<std::mutex> l(img_mu);
@@ -153,14 +170,14 @@ struct swv_session {
                 return;
             }
         }
-        AImage_deleteAsync(img, fence);
+        dbg_delete(img, fence);
     }
     void marker_done(uint32_t id, AImage *img, int bits) {
         {
             std::lock_guard<std::mutex> l(img_mu);
             auto it = marker_hold.find(img);
             if (it != marker_hold.end() && --it->second.refs <= 0) {
-                if (it->second.release_requested) AImage_deleteAsync(img, it->second.fence);
+                if (it->second.release_requested) dbg_delete(img, it->second.fence);
                 marker_hold.erase(it);
             }
         }
@@ -258,12 +275,45 @@ void on_image(void *ctx, AImageReader *reader) {
         s->tid_image = gettid();
         raise_thread_priority("image");
     }
-    // Drain everything available; the newest wins, older ones are dropped here (latest-frame-wins).
+    // Drain everything available; the newest wins, older ones are dropped here (latest-frame-wins): after a
+    // network gap the burst would otherwise put one transaction per frame into SurfaceFlinger, SF drops all but one
+    // per vsync anyway, and every in-flight transaction pins an image until the next one completes.
+    std::lock_guard<std::mutex> drain_lock(s->drain_mu);
+    struct Got { AImage *img; int fence; };
+    Got pending{nullptr, -1};
+    bool retried = false;
     for (;;) {
         AImage *img = nullptr;
         int fence = -1;
         media_status_t st = AImageReader_acquireNextImageAsync(reader, &img, &fence);
+        if (st == AMEDIA_IMGREADER_MAX_IMAGES_ACQUIRED) {
+            // Arm the wake-up first, then try once more: a release between the failed acquire and the flag
+            // would otherwise be lost.
+            s->starved = true;
+            if (!retried) { retried = true; continue; }
+            s->starved_events++;
+            static std::atomic<int> acq_logs{0};
+            if (acq_logs++ < 5)
+                SWV_LOGW("image reader starved (max images in flight): resuming on the next release (acq %lld del %lld)",
+                         (long long)s->dbg_acq.load(), (long long)s->dbg_del.load());
+            break;
+        }
         if (st != AMEDIA_OK || !img) break;
+        s->dbg_acq++;
+        if (pending.img) {  // an older image of this drain: drop it now (it was decoded; never presented)
+            int64_t ts0 = 0;
+            AImage_getTimestamp(pending.img, &ts0);
+            if (FrameRec *r = s->rec_if((uint32_t)(ts0 / 1000))) { r->image = now_ns(); r->flags |= FR_DROPPED_BY_US; }
+            s->frames_decoded++;
+            s->frames_dropped++;
+            s->burst_dropped++;
+            s->release_image(pending.img, pending.fence);
+        }
+        pending = {img, fence};
+    }
+    if (pending.img) {
+        AImage *img = pending.img;
+        int fence = pending.fence;
         int64_t t = now_ns();
         int64_t ts = 0;
         AImage_getTimestamp(img, &ts);
@@ -426,8 +476,13 @@ void swv_session::out_loop() {
         OutJob j;
         {
             std::unique_lock<std::mutex> l(o_mu);
-            o_cv.wait(l, [&] { return stop.load() || !o_jobs.empty(); });
-            if (o_jobs.empty()) return;
+            o_cv.wait(l, [&] { return stop.load() || !o_jobs.empty() || drain_req.load(); });
+            if (drain_req.exchange(false) && reader && !stop.load()) {
+                l.unlock();
+                on_image(this, reader);   // re-run the reader drain after a starvation (see request_drain)
+                continue;
+            }
+            if (o_jobs.empty()) { if (stop.load()) return; continue; }
             j = o_jobs.front();
             o_jobs.pop_front();
         }
