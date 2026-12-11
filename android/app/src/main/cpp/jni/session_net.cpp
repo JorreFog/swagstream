@@ -206,9 +206,9 @@ public:
         double mbps = last_mbps_;
         if (dt >= 0.9) { mbps = double(vs.bytes - rate_b_) * 8 / 1e6 / dt; rate_b_ = vs.bytes; rate_t_ = now; last_mbps_ = mbps; }
         char b[480];
-        int n = std::snprintf(b, sizeof b, "%s · rtt %.1f ms · %.0f Mb/s · lost fr %llu · fec %llu · late pkts %llu", vb,
+        int n = std::snprintf(b, sizeof b, "%s · rtt %.1f ms · %.0f Mb/s · lost fr %llu · fec %llu · late pkts %llu · vsync %llu", vb,
                               cs_->rtt_us() / 1000.0, mbps, (unsigned long long)vs.frames_lost,
-                              (unsigned long long)vs.frames_fec_recovered, (unsigned long long)vs.late_packets);
+                              (unsigned long long)vs.frames_fec_recovered, (unsigned long long)vs.late_packets, (unsigned long long)vsync_sent_);
 #ifdef SWAG_HAVE_OPUS
         {
             std::lock_guard lk(audio_mu_);
@@ -225,6 +225,7 @@ public:
 
 protected:
     bool dump_extra(const std::string& dir) override {
+        LOGI("VSYNC_REPORTs sent: %llu", (unsigned long long)vsync_sent_);
         bool ok = true;
 #ifdef SWAG_HAVE_VIDEO
         {
@@ -366,15 +367,19 @@ private:
         meta.rx_first_ns = int64_t(f.first_rx_us) * 1000;
         meta.rx_last_ns = int64_t(f.complete_us) * 1000;
         const int r = swv_submit(video_, &meta, f.data, f.size, key ? SWV_IN_KEYFRAME : 0);
-        // phase alignment feed (PROTOCOL VSYNC_REPORT): every 12 frames (~100 ms at 120 fps)
-        if (cs_ && ++vsync_ctr_ % 12 == 0) {
+        // phase alignment feed (PROTOCOL VSYNC_REPORT): one report per newly latched (presented) frame.
+        // present_margin_us = p10 of (latch - decoded) over the last 32 frames (android-video's margin_low_us):
+        // the host aims it at ~+0.5 ms. Polled here because every received frame passes through this thread.
+        if (cs_) {
             swv_vsync v{};
-            if (swv_get_vsync(video_, &v) == 0 && v.samples > 0) {
+            if (swv_get_vsync(video_, &v) == 0 && v.samples > 0 && v.last_latch_ns != last_latch_sent_) {
+                last_latch_sent_ = v.last_latch_ns;
                 VsyncReport vr;
                 vr.last_vsync = uint64_t(v.last_latch_ns / 1000);
                 vr.period_ns = uint32_t(v.period_ns);
-                vr.present_margin_us = v.margin_us;
+                vr.present_margin_us = v.margin_low_us;
                 cs_->send_vsync_report(vr);
+                ++vsync_sent_;
             }
         }
         if (r == -1 && !decoder_dead_logged_) { decoder_dead_logged_ = true; LOGW("decoder dead"); }
@@ -464,6 +469,8 @@ private:
     uint32_t vsync_ctr_ = 0;
     std::atomic<bool> harness_on_{false};
     std::atomic<bool> hdr_active_{false};
+    int64_t last_latch_sent_ = 0;
+    uint64_t vsync_sent_ = 0;
 #ifdef SWAG_HAVE_VIDEO
     swv_session* video_ = nullptr;
 #endif
