@@ -1,0 +1,22 @@
+#!/bin/bash
+# swagstream-root: the ONLY root actions swagstream agents may run (via a NOPASSWD sudo rule).
+#   install-kms-helper SRC   install SRC as /usr/local/libexec/swagstream/swag-kms-helper (root:<user>, 0750) + cap_sys_admin
+#   status                   show the installed helper and its capabilities
+set -euo pipefail
+DEST_DIR=/usr/local/libexec/swagstream
+DEST=$DEST_DIR/swag-kms-helper
+OWNER_GROUP=${SWAG_GROUP:-@GROUP@}
+case "${1:-}" in
+  install-kms-helper)
+    src=${2:?source path}
+    [[ -f $src && ! -L $src ]] || { echo "not a regular file: $src" >&2; exit 2; }
+    file -b "$src" | grep -q '^ELF 64-bit' || { echo "not an ELF binary: $src" >&2; exit 2; }
+    install -d -o root -g root -m 0755 "$DEST_DIR"
+    install -o root -g "$OWNER_GROUP" -m 0750 "$src" "$DEST.new"
+    setcap cap_sys_admin+ep "$DEST.new"
+    mv -f "$DEST.new" "$DEST"
+    getcap "$DEST"; sha256sum "$DEST" ;;
+  status)
+    ls -l "$DEST" 2>/dev/null && getcap "$DEST" || echo "not installed" ;;
+  *) echo "usage: swagstream-root install-kms-helper SRC | status" >&2; exit 2 ;;
+esac
