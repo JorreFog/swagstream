@@ -45,3 +45,17 @@ Results with numbers and command output in docs/results/hdr.md.
 ## Owners
 host-capture-encode: steps 1-3 (+ test pattern HDR mode). host-session-net: step 4 + protocol fields.
 android-video: step 5 + client side of tests 2-4. android-app: HDR setting (Auto/On/Off), caps from Display, test 6 toggle UI.
+
+## OWNER EYE TEST (test 5), 2026-12-11 ~20:00: FAILED -> two M1 blockers
+1. **HDR too dark** at the owner's normal brightness (panel 0.496). This firmware has no HDR brightness boost:
+   PQ output scales with the user's brightness slider (android-video measured backlight unchanged SDR->HDR), so
+   tone-mapping to the 420-nit panel peak is only right at max brightness. FIX: the client reports the panel's
+   *effective* peak and SDR-white for the current brightness (from the display's brightness->nits curve:
+   DisplayDeviceConfig nits [2..500] vs brightness, or measured) and updates it live when the slider moves
+   (HDR_METADATA / caps update); the host tone-maps so that SDR white (203 nits reference) lands at the brightness
+   the user sees for SDR white, and highlights use the remaining headroom. HDR must never look darker than SDR.
+2. **Washed out with app HDR=Off while the plug is in HDR**: host sent config BT.709 SDR but KWin delivers PQ
+   pixels on HDMI-A-1 -> no conversion. FIX: when the source is HDR (PQ/scRGB) and the stream is SDR, the CSC
+   pass tone-maps HDR->SDR (BT.2390/BT.2446-style, 203 nits -> SDR white, BT.2020->BT.709 gamut map). Also
+   consider switching KWin's plug HDR off when the client wants SDR.
+Retest by the owner after both fixes; tests 3/4 numbers must be re-derived for the brightness-relative mapping.
