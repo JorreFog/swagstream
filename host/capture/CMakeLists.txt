@@ -17,3 +17,6 @@ target_link_options(swag-kms-helper PRIVATE -Wl,-z,relro,-z,now -pie)
 
 add_executable(swag-kmsprobe swag_kmsprobe.c)
 target_link_libraries(swag-kmsprobe PRIVATE swag_kms_common)
+
+add_executable(swag-vblankprobe swag_vblankprobe.c)
+target_link_libraries(swag-vblankprobe PRIVATE swag_kms_common pthread)

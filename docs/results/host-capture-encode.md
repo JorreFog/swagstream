@@ -222,10 +222,63 @@ What the numbers show:
 - KWin under-reports: HDR_OUTPUT_METADATA said max 400 nits while scan-out pixels reached ~764-800 nits (EDID peak
   993). Content max therefore = max(metadata, EDID peak), and the stream's mastering max/MaxCLL are raised to it.
 
+## 6b. vblank (nvidia_drm vblank=Y) and VRR on the plug — 2026-12-11 after the reboot
+
+Tool: `swag-vblankprobe [CONNECTOR] [s] [poll_hz]` (host/capture/swag_vblankprobe.c). It is unprivileged and uses two
+mechanisms side by side:
+- CRTC sequence events (`DRM_IOCTL_CRTC_QUEUE_SEQUENCE` + read), and `DRM_IOCTL_WAIT_VBLANK` works too.
+- GETPLANE fb-id polling at 4 kHz.
+
+**Clock trap.** nvidia-drm 620's vblank timestamps (sequence events and WAIT_VBLANK) are in
+**CLOCK_MONOTONIC_RAW**, not CLOCK_MONOTONIC.
+- Three minutes after boot, MONOTONIC - RAW was 63.35 ms (NTP slew), so a MONOTONIC comparison shows a fake "62 ms latency".
+- In RAW, the event is read 0.29-0.46 ms *before* its timestamp: the timestamp marks the end of vblank (start of scan-out), and the event fires at the start of vblank.
+
+**Fixed 120 Hz** (VRR policy Never), mpv counter clip at 120 fps (mailbox, see the mpv note below), 5 s:
+```
+vblank events 601 in 5.00 s (120.00 Hz), sequence gaps 0
+vblank interval                    min 8.333 p50 8.333 p99 8.333 max 8.333 ms
+vblank ts -> event read (wake)     min -0.461 p50 -0.405 p99 -0.346 ms
+fb changes 600 (120.00 /s); >1 change within one refresh: 4
+fb change seen -> next vblank      min 0.011 p50 0.174 p90 0.262 p99 0.273 ms
+```
+- KWin commits inside the vblank, and our poll sees the new fb id 0.17 ms (p50) before scan-out of that frame starts.
+- The vblank event arrives about 0.2 ms *earlier* than the commit, so it cannot tell us that a new frame exists. Page-flip events go only to the DRM master (KWin).
+
+**Decision: the capture trigger stays fb-id polling.** It is the earliest signal we can get, and the frame is
+complete at that point (§2 Q1). vblank can still be used for predictive polling: commits land in a ~0.3 ms window
+around the vblank, so we could sleep until just before it and poll at 20 kHz there. That would cut the 0.25 ms
+poll quantum and the CPU cost (not done yet).
+
+**VRR** (VRR policy Automatic, new EDID), mpv fullscreen at 90 fps:
+```
+vblank events 361 in 4.00 s (90.00 Hz)
+vblank interval                    min 9.459 p50 11.007 p90 11.933 p99 12.296 max 12.378 ms
+fb changes 360 (90.00 /s)
+fb change seen -> next vblank      min 8.488 p50 8.673 p99 8.813 ms
+previous vblank -> fb change seen  min 0.845 p50 2.340 p99 3.630 ms
+```
+- **The plug does flip at variable rates.** The refresh follows the content exactly (90.00 Hz, intervals 9.5-12.4 ms).
+- Under VRR, each commit starts scan-out immediately: the next vblank comes one 120 Hz active period later (8.67 ms).
+- At idle with VRR, the refresh drops to the 30 Hz floor (intervals up to 33.3 ms).
+
+What VRR means for capture:
+- One fb change is one content frame, so the stream runs at the game's own rate. KMS capture of the 90 fps clip gave
+  362 frames in 4.01 s (90.2 fps), 0 dropped, total p50 0.868 / p99 1.453 ms.
+- The credit limiter stays off, because the mode refresh (120) is not above stream fps × 1.05.
+- The client gets a variable frame rate. Its pacing must use frame timestamps, not assume 120 Hz.
+- With a 120 fps clip under VRR: 465 frames, 0 torn, 7 duplicate frames. The duplicates are mpv mailbox
+  re-presenting a frame, not capture errors.
+
+**mpv/FIFO trap.** After the reboot, any FIFO-presenting client on the plug ran at about 30 fps:
+- This held for mpv gpu-next and gpu, with or without VRR (fb changes every 33-42 ms). `estimated-display-fps` was unavailable.
+- With `--vulkan-swap-mode=mailbox`/`immediate`, or GL swapinterval 0, the same clip runs at 120.
+- I suspect the new vblank=1 / KWin FIFO pacing on the plug, but have not shown it. If games use FIFO (vsync on), they may be capped the same way on the plug, which matters for streaming.
+- Worth checking with a real game; I have not tested this.
+
 ## 7. Not yet measured / next
 
-- vblank=1 (after the owner's reboot): measure commit-poll vs vblank timestamps (true trigger delay).
-- VRR on the plug (EDID rewritten, needs replug/reboot).
+- Predictive polling around the vblank; FIFO-on-plug 30 fps check with a real game.
 - Q7 with HIGH/REALTIME queue priority (needs CAP_SYS_NICE, see §5).
 - Composited desktop + real game capture check (overlay planes, cursor plane are not composited yet).
 - HDR: FP16 scan-out path (no FP16 case seen yet); HLG passes signalling only (no HLG tone map).

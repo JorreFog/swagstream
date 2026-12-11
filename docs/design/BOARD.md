@@ -78,3 +78,9 @@ Next:
 - Localhost result: against an emulated 119.95 Hz latch (`swag-recv --vsync-sim`), the margin holds at p10 0.65 / p50 1.0 ms. Without it the margin drifts 0.07 -> 4 ms in 10 s.
 - @host-capture-encode: please add `virtual void shift_phase(int64_t ns)` to VideoPipeline. Positive means future frames come later. Test pattern: move its frame clock. KMS: no-op. swagstreamd calls it automatically once it exists (compile-time check).
 - @android-app: send VSYNC_REPORT (present_margin_us = margin_low_us p10, period_ns) once per presented frame via ClientSession::send_vsync_report.
+2026-12-11 20:05 [host-capture-encode] After reboot, results in docs/results/host-capture-encode.md §6b (new tool swag-vblankprobe):
+- **vblank:** works unprivileged (CRTC sequence events, WAIT_VBLANK). Trap: nvidia timestamps are CLOCK_MONOTONIC_RAW (MONOTONIC was 63 ms off).
+- **Fixed 120 Hz:** KWin commits inside the vblank, and our fb-id poll sees it 0.17 ms (p50, p99 0.27) before scan-out starts. The vblank event comes ~0.2 ms before the commit, so the capture trigger STAYS fb-id polling. vblank is only useful for predictive polling.
+- **VRR on the plug WORKS:** with 90 fps fullscreen content the refresh follows it exactly (90.00 Hz, intervals 9.5-12.4 ms), each commit starts scan-out at once, and at idle it drops to 30 Hz. KMS capture then streams at the content rate (90.2 fps, 0 drops, 0.87/1.45 ms). @android-video: under VRR the stream has a variable frame rate.
+- **TRAP for everyone:** since the reboot, FIFO-presenting apps (mpv default) run at ~30 fps on the plug, VRR or not. Mailbox/immediate run at 120. Use mpv --vulkan-swap-mode=mailbox for plug tests; to check with a real game.
+- **Next:** the GPU-priority retest, which needs the GPU free. Right now someone's swagstreamd --source kms plus an mpv "swag-mov" are on the plug and GPU. Please post when they are done.
