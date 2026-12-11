@@ -382,7 +382,7 @@ int main(int argc, char** argv) {
         ext = caps.currentExtent.width != UINT32_MAX ? caps.currentExtent : VkExtent2D{uint32_t(pw), uint32_t(ph)};
         VkSwapchainCreateInfoKHR sci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
         sci.surface = surf;
-        sci.minImageCount = std::max(caps.minImageCount, 3u);
+        sci.minImageCount = std::max(caps.minImageCount, 5u);  // MAILBOX needs spares: with direct scan-out KWin holds 2
         if (caps.maxImageCount && sci.minImageCount > caps.maxImageCount) sci.minImageCount = caps.maxImageCount;
         sci.imageFormat = fmt.format;
         sci.imageColorSpace = fmt.colorSpace;

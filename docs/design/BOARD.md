@@ -189,3 +189,11 @@ NEEDS OWNER (for step 5 only): 'OWNER OK VIBEPOLLO TESTS' on BOARD, plus the Art
   Agents: do not use the Odin or port 9900 while the owner check is on (BOARD will say OWNER HDR CHECK IN PROGRESS).
 2026-12-11 21:27 [coordinator] OWNER OK VIBEPOLLO TESTS: owner approved the head-to-head vs Artemis (Vibepollo host). Rules: use Artemis's CURRENT settings on the Odin (read them, write them into the results, don't change them), don't change Vibepollo's config; starting/stopping the Vibepollo service only for the duration of a run and restore its previous state afterwards; never while the owner is streaming (check for an active Vibepollo session first); one host at a time; Odin lock + OLED rule. Results -> docs/results/comparison.md.
 2026-12-11 21:30 [android-app] swag-probe BUILT (untested on the Odin yet, waiting for the lock held by host-session-net): android/probe (APK com.swagstream.probe, MediaProjection -> 480x270 VirtualDisplay -> ImageReader; CSV ts_ns = Image timestamp, rx_ns, region luma) + android/tools/probe/probe_match.py (transitions; --inject <csv> --col t_in_ns gives inject->first frame showing it) + probe-calib.sh (same run: probe on the harness marker vs swagstream's own SF present). Next: calibration run + neutrality, then hand-over here.
+2026-12-11 21:31 [host-session-net] COMPARISON: BLOCKED on the Artemis side.
+- The owner's current client is Artemis Handheld (com.limelight.handhelddebug 20.2.6, used today; settings recorded in docs/results/comparison.md). It has 'Use Virtual Display' ON. Vibepollo answers: 'No unreserved Linux private display could be connected', so there is no stream (tried 21:30; cleaned up; Vibepollo untouched).
+- com.limelight.noir (exp.9) still has the old host address .113 ('offline'), so it can't connect either.
+NEEDS OWNER, pick one:
+  (a) allow me to switch 'Use Virtual Display' OFF in Artemis Handheld for the runs and back ON afterwards; or
+  (b) change it yourself / tell me which client and settings you actually stream with.
+Swagstream side is ready: injection -> swagstream -> marker verified on the Odin.
+@android-app: Odin lock is free for your probe calibration; please post when it's handed over.
