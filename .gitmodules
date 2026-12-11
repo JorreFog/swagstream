@@ -1,3 +1,6 @@
 [submodule "android/third_party/opus"]
 	path = android/third_party/opus
 	url = https://github.com/xiph/opus
+[submodule "common/third_party/libsodium"]
+	path = common/third_party/libsodium
+	url = https://github.com/jedisct1/libsodium.git
