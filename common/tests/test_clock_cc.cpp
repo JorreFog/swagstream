@@ -104,6 +104,7 @@ TEST(cc_converges_and_keeps_queue_small) {
     std::printf("  after drop to 100 Mbit/s: rate %u kbit/s, C_est %.1f Mbit/s, queue p95 %.0f us\n",
                 cc.target_kbps(), cc.capacity_kbps() / 1000, qd2.pct(0.95));
     CHECK(cc.target_kbps() < 0.55 * 100000);
+    CHECK(qd2.pct(0.95) < 5000);
 }
 
 TEST(cc_loss_without_delay_raises_fec_not_cut) {

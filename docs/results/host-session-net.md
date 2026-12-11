@@ -176,6 +176,33 @@ Status by source:
   and detected at compile time.
 - KMS: no clock to shift.
 
+## Wi-Fi rate collapse (android-app run, 19:4x, `--cc-csv`, 6787 reports / 57 s)
+
+**Symptom.** The target swung between 5 and 110 Mbit/s and was mostly low, while the capacity estimate held at
+~260 Mbit/s. Frame trains were not stretched (median Tr 685 µs).
+
+**Causes.**
+1. *Clock drift.* The Odin and PC clocks drift 64 ppm (raw one-way delay +3.7 ms over 58 s). The plain 10 s
+   minimum lags that drift, so queue-delay readings sat near the old 1 ms target with no real queue (p50 1055,
+   p90 1466 µs).
+2. *Target and steps too tight for Wi-Fi.* The 1 ms target was at the Wi-Fi channel-access floor. Per-frame
+   steps of ×0.97 / ×1.05 at 120 reports/s made the rate thrash: 3983 decreases vs 2459 increases.
+
+**Fixes (common/congestion).**
+- Drift is estimated from the client's 20 Hz clock pings on the uplink (bucket-minimum regression). It is not
+  taken from the video delays, so a slowly building video queue can't be explained away as drift.
+- Queue target 2 ms; −2 % per frame above it; +0.5 % per frame when clear.
+- On congestion (> 4 ms or loss with a rising trend): cut to min(×0.85, 0.9 × capacity × air-time budget), at
+  most every 2 frames.
+
+**Results.**
+- Open-loop replay of the trace through the new controller (scratchpad replay tool, 64 ppm uplink drift):
+  queue-delay p50/p90 614/970 µs (was 1049/1462); target p10/p50/p90 61.8/114.1/120.2 Mbit/s;
+  decisions 5707 increase / 222 decrease / 24 congested. Drift estimate 64.0 ppm.
+- Simulated links: 300 Mbit/s gives a mean rate of 127.9 Mbit/s with queue p95 0. After a drop to 100 Mbit/s
+  the rate is 45.5 Mbit/s with queue p95 3.1 ms (new test bound < 5 ms).
+- Needs a real Wi-Fi rerun (closed loop) to confirm.
+
 ## Not done / next
 
 - Real Wi-Fi run Odin ↔ swagstreamd (firewall is now open for 9900-9909/udp): CC + FEC + pacing on the real link.

@@ -181,6 +181,10 @@ void Session::on_control(std::vector<ControlMsg>&& raw, uint64_t now) {
                 break;
             case MsgType::ClockPing: {
                 auto p = ClockPing::decode(m.body);
+                {
+                    std::lock_guard<std::mutex> lk(cc_mu_);
+                    cc_.on_uplink_sample(now, p.t1);
+                }
                 ClockPong r;
                 r.ping_id = p.ping_id;
                 r.t1 = p.t1;

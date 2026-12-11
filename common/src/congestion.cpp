@@ -41,18 +41,51 @@ void SftCc::on_loss(const LossReport& l) {
     min_parity_ = std::clamp(int(std::lround(burst_ewma_)), 1, 8);
 }
 
+void SftCc::on_uplink_sample(uint64_t host_rx_us, uint64_t client_tx_us) {
+    // u = host clock - client clock + uplink delay. Its minima over time follow the clock drift (uplink is light).
+    const int64_t u = int64_t(host_rx_us) - int64_t(client_tx_us);
+    const int64_t t = int64_t(host_rx_us);
+    if (ubuckets_.empty() || t - ubuckets_.back().t >= 250'000) ubuckets_.push_back({t, u});
+    else ubuckets_.back().d = std::min(ubuckets_.back().d, u);
+    while (!ubuckets_.empty() && t - ubuckets_.front().t > 10'000'000) ubuckets_.pop_front();
+    if (ubuckets_.size() < 8) return;
+    double n = double(ubuckets_.size()), mx = 0, my = 0;
+    const double t0 = double(ubuckets_.front().t), u0 = double(ubuckets_.front().d);
+    for (auto& b : ubuckets_) mx += double(b.t) - t0, my += double(b.d) - u0;
+    mx /= n, my /= n;
+    double sxx = 0, sxy = 0;
+    for (auto& b : ubuckets_) {
+        double x = double(b.t) - t0 - mx, y = double(b.d) - u0 - my;
+        sxx += x * x, sxy += x * y;
+    }
+    // d (downlink, client - host) drifts opposite to u (host - client).
+    if (sxx > 0) drift_ = std::clamp(-sxy / sxx, -200e-6, 200e-6);
+}
+
 void SftCc::on_train(const TrainReport& t) {
     const double interval_us = 1e6 / cfg_.fps;
     const double ts = double(diff32(t.last_send, t.first_send));
     const double tr = double(diff32(t.last_rx, t.first_rx));
     const int32_t d = diff32(t.first_rx, t.first_send);  // one-way delay + clock offset
 
-    // Windowed min of d over ~10 s (in client µs).
-    while (!mins_.empty() && mins_.back().d >= d) mins_.pop_back();
-    mins_.push_back({t.first_rx, d});
-    while (!mins_.empty() && diff32(t.first_rx, mins_.front().at) > 10'000'000) mins_.pop_front();
+    // Baseline = drift-corrected windowed minimum of d over ~10 s. Host and client clocks drift (64 ppm measured
+    // Odin <-> PC = 0.64 ms per 10 s), and a plain 10 s minimum lags that drift, which reads as standing queue.
+    // The drift comes from the uplink clock pings (on_uplink_sample), never from the video delays themselves: a
+    // slowly building video queue must not be explained away as drift.
+    if (!have_t_) {
+        have_t_ = true;
+        last_rx_ts_ = t.first_rx;
+    }
+    t_us_ += diff32(t.first_rx, last_rx_ts_);
+    last_rx_ts_ = t.first_rx;
+    if (buckets_.empty() || t_us_ - buckets_.back().t >= 250'000) buckets_.push_back({t_us_, d});
+    else buckets_.back().d = std::min(buckets_.back().d, d);
+    while (!buckets_.empty() && t_us_ - buckets_.front().t > 10'000'000) buckets_.pop_front();
+    double base = 1e18;
+    for (auto& b : buckets_) base = std::min(base, double(b.d) - drift_ * double(b.t));
+    base += drift_ * double(t_us_);
     // Jitter filter: a standing queue persists over several frames, jitter does not -> min over the last 4.
-    raw_.push_back(double(d - mins_.front().d));
+    raw_.push_back(std::max(0.0, double(d) - base));
     if (raw_.size() > 4) raw_.pop_front();
     qd_ = *std::min_element(raw_.begin(), raw_.end());
 
@@ -92,17 +125,28 @@ void SftCc::on_train(const TrainReport& t) {
     double cap = double(cfg_.max_kbps) * 1000;
     if (cest_bps_ > 0) cap = std::min(cap, cest_bps_ * cfg_.airtime_budget);
 
+    // Per-frame steps (one report per frame, 120/s): +0.5 % per frame (~1.8x/s) while clear, -2 % per frame
+    // above the queue target, -15 % (or straight to the capacity budget) on congestion at most every 2 frames.
+    ++since_cut_;
     if (loss_recent_ && trend_ > 20) {
-        rate_bps_ = std::min(rate_bps_ * 0.85, cest_bps_ > 0 ? 0.7 * cest_bps_ * cfg_.airtime_budget : rate_bps_);
+        if (since_cut_ >= 2) {
+            rate_bps_ = std::min(rate_bps_ * 0.85, cest_bps_ > 0 ? 0.7 * cest_bps_ * cfg_.airtime_budget : rate_bps_);
+            since_cut_ = 0;
+        }
         last_ = Action::Congested;
     } else if (qd_ > 2 * cfg_.qd_target_us) {
-        rate_bps_ *= 0.85;
+        if (since_cut_ >= 2) {
+            // A standing queue: go below what the link delivered (stretched-train capacity estimate) at once.
+            double safe = cest_bps_ > 0 ? 0.9 * cest_bps_ * cfg_.airtime_budget : rate_bps_;
+            rate_bps_ = std::min(rate_bps_ * 0.85, safe);
+            since_cut_ = 0;
+        }
         last_ = Action::Congested;
     } else if (qd_ > cfg_.qd_target_us || trend_ > 50) {
-        rate_bps_ *= 0.97;
+        rate_bps_ *= 0.98;
         last_ = Action::Decrease;
     } else if (bur < cfg_.airtime_budget && trend_ < 20) {
-        rate_bps_ *= 1.05;
+        rate_bps_ *= 1.005;
         last_ = Action::Increase;
     } else {
         last_ = Action::Hold;

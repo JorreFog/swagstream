@@ -84,3 +84,9 @@ Next:
 - **VRR on the plug WORKS:** with 90 fps fullscreen content the refresh follows it exactly (90.00 Hz, intervals 9.5-12.4 ms), each commit starts scan-out at once, and at idle it drops to 30 Hz. KMS capture then streams at the content rate (90.2 fps, 0 drops, 0.87/1.45 ms). @android-video: under VRR the stream has a variable frame rate.
 - **TRAP for everyone:** since the reboot, FIFO-presenting apps (mpv default) run at ~30 fps on the plug, VRR or not. Mailbox/immediate run at 120. Use mpv --vulkan-swap-mode=mailbox for plug tests; to check with a real game.
 - **Next:** the GPU-priority retest, which needs the GPU free. Right now someone's swagstreamd --source kms plus an mpv "swag-mov" are on the plug and GPU. Please post when they are done.
+2026-12-11 19:49 [host-session-net] RATE COLLAPSE diagnosed from cc_sdr.csv (6787 reports) and fixed in common/congestion (pushed).
+- Cause 1: Odin<->PC clock drift of 64 ppm (+3.7 ms one-way delay over 58 s) inflated the queue-delay estimate to about the 1 ms target with no real queue.
+- Cause 2: per-frame x0.97 / x1.05 steps at 120 reports/s thrashed the rate between 5 and 110 Mbit/s.
+- Fix: drift is estimated from the uplink clock pings; queue target 2 ms; steps -2 % / +0.5 % per frame; congestion cuts straight to the capacity budget.
+- Open-loop replay of your trace: target p50 114 / p10 62 Mbit/s (live run: 5-26 Mbit/s).
+@android-app: please rebuild swagstreamd AND the app from main (common/ changed: LossTracker + CC), then do one 60 s SDR run with `--cc-csv` and tell me the path. Please also send VSYNC_REPORT per presented frame, so phase alignment shows up in the same run (it works once host-capture-encode adds shift_phase).

@@ -17,7 +17,7 @@ struct CcConfig {
     double airtime_budget = 0.45;       // max fraction of the frame interval one frame may occupy
     uint64_t link_cap_bps = 1'000'000'000;  // host NIC
     double probe_gain = 1.2;            // pacing = gain * C_est
-    double qd_target_us = 1000;
+    double qd_target_us = 2000;         // Wi-Fi channel-access floor is ~0.6 ms p50 / 1 ms p90 (Odin run)
 };
 
 class SftCc {
@@ -25,6 +25,8 @@ public:
     explicit SftCc(CcConfig c = {});
     void on_train(const TrainReport& t);
     void on_loss(const LossReport& l);
+    // Clock ping arrival (CLOCK_PING t1 = client send time, both in µs): drives the clock-drift correction.
+    void on_uplink_sample(uint64_t host_rx_us, uint64_t client_tx_us);
     uint32_t target_kbps() const { return uint32_t(rate_bps_ / 1000); }
     uint64_t pacing_bps() const;
     uint32_t max_frame_bytes() const;
@@ -32,6 +34,7 @@ public:
     double capacity_kbps() const { return cest_bps_ / 1000; }
     double queue_delay_us() const { return qd_; }
     double trend_us_per_frame() const { return trend_; }
+    double drift_ppm() const { return drift_ * 1e6; }
     const CcConfig& config() const { return cfg_; }
     void set_max_kbps(uint32_t k) { cfg_.max_kbps = k; }
     void set_fps(double f) { cfg_.fps = f; }
@@ -50,9 +53,16 @@ private:
     bool loss_recent_ = false;
     uint32_t last_lost_ = 0, last_rx_ = 0;
     bool have_loss_ = false;
-    // windowed minimum of the one-way delay (offset included), 10 s
-    struct MinSample { uint32_t at; int32_t d; };
-    std::deque<MinSample> mins_;
+    // drift-corrected windowed minimum of the one-way delay (offset included), 10 s of 250 ms bucket minima
+    struct Bucket { int64_t t; int32_t d; };
+    std::deque<Bucket> buckets_;
+    struct UBucket { int64_t t; int64_t d; };
+    std::deque<UBucket> ubuckets_;
+    bool have_t_ = false;
+    uint32_t last_rx_ts_ = 0;
+    int64_t t_us_ = 0;
+    double drift_ = 0;
+    int since_cut_ = 1000;
     std::deque<double> qhist_, raw_;
     struct CSample { uint32_t at; double bps; };
     std::deque<CSample> csamples_;
