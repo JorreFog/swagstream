@@ -34,8 +34,10 @@ Repo-local git identity is set (JorreFog noreply). Never commit personal paths, 
 The Odin 2 Portal has an OLED panel. Every agent and every design must protect it:
 - Never leave a static image on screen for long: no keep-screen-on outside an active stream, let the screen
   time out / turn it off (`adb shell input keyevent KEYCODE_SLEEP` or SOFT_SLEEP) after every test run.
-- Long tests (latency/soak runs) must use moving content, or run with the panel off/dimmed when the panel
-  is not what is being measured. Do not run the stream test pattern for minutes on end at full brightness.
+- Long tests (latency/soak runs) must use moving content and stay short. Do NOT force the screen dim
+  (no window screenBrightness override) in anything the owner may watch: test runs use the owner's normal
+  brightness (owner complaint 2026-12-11: forced dim made the stream unwatchable). Forced dimming is only
+  allowed as an explicit opt-in for unattended soak runs, and never during HDR tests.
 - Client UI: dark, no permanently static high-brightness elements; stats/perf overlays must be optional,
   dim, and shift position slowly (pixel-shift) or auto-hide; no persistent bright logos/HUD.
 - Idle stream (host shows a static desktop) -> client must dim after a timeout.
