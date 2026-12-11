@@ -184,10 +184,15 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                 if (key.length == 64) key.hexToBytes() else ByteArray(0), caps)
             if (s == 0L) {
                 val err = NativeBridge.lastError()
-                ui.post { Log.w(TAG, "connect failed: $err"); statsView.visibility = View.VISIBLE; statsView.text = "Could not connect: $err"; ui.postDelayed({ finish() }, 4000) }
+                // HELLO_REJECT (the host does not know this client / key): say so in the host list, don't just fail
+                val rejected = err.contains("not paired", true) || err.contains("rejected", true)
+                if (rejected) com.swagstream.client.data.HostIssues.set(this, addr, port, com.swagstream.client.data.HostIssues.REJECTED)
+                val shown = if (rejected) "${com.swagstream.client.data.HostIssues.REJECTED}\n($err)" else "Could not connect: $err"
+                ui.post { Log.w(TAG, "connect failed: $err"); statsView.visibility = View.VISIBLE; statsView.text = shown; ui.postDelayed({ finish() }, 4000) }
                 return@Thread
             }
             session = s
+            com.swagstream.client.data.HostIssues.clear(this, addr, port)
             ui.post {
                 surface?.let { NativeBridge.sessionSetSurface(s, it) }
                 NativeBridge.sessionStart(s)

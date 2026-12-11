@@ -48,14 +48,17 @@ fun HostsScreen(model: AppModel, onStart: (Host) -> Unit) {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(hosts, key = { it.key }) { h ->
                 val seen = h.lastSeenMs > 0 && now - h.lastSeenMs < SEEN_WINDOW_MS
+                val issue = model.issueFor(h)
                 val (status, color) = when {
+                    issue != null -> issue to Swag.Warn
                     !h.paired -> "Needs pairing" to Swag.Warn
                     seen || h.manual -> "Ready" to Swag.Good
                     else -> "Not seen" to Swag.TextDim
                 }
                 FocusCard(
                     onClick = {
-                        if (h.paired) onStart(h) else { model.pairTarget = h; model.pairStatus = ""; model.screen = Screen.PAIR }
+                        if (h.paired && issue == null) onStart(h)
+                        else { model.pairTarget = h; model.pairStatus = issue ?: ""; model.screen = Screen.PAIR }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {

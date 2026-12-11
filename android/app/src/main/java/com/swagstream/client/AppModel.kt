@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.swagstream.client.data.Host
+import com.swagstream.client.data.HostIssues
 import com.swagstream.client.data.HostStore
 import com.swagstream.client.data.StreamSettings
 import com.swagstream.client.net.Discovery
@@ -40,6 +41,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 // a different host id at the same address (host reinstalled / new identity): our pair key is stale
                 val stale = match != null && match.paired && match.hostId.isNotEmpty() && d.hostId.isNotEmpty() &&
                     !match.hostId.equals(d.hostId, true)
+                if (stale && issueFor(match!!) == null) setIssue(match, HostIssues.NEW_IDENTITY)
                 if (match != null) out[match.key] = match.copy(address = d.address, port = d.port, lastSeenMs = d.lastSeenMs,
                     name = if (match.name == match.address) d.name else match.name,
                     hostId = d.hostId.ifEmpty { match.hostId },
@@ -59,13 +61,27 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun forget(h: Host) { store.remove(h); reloadSaved() }
 
     fun markPaired(h: Host, pairKey: String, hostId: String) {
+        HostIssues.clear(getApplication(), h.address, h.port)
         store.upsert(h.copy(paired = true, pairKey = pairKey, hostId = hostId.ifEmpty { h.hostId }, manual = true))
         reloadSaved()
     }
 
-    private fun reloadSaved() { saved.clear(); saved.addAll(store.load()) }
+    private fun reloadSaved() { saved.clear(); saved.addAll(store.load()); reloadIssues() }
+
+    /** host problems to show in the list (see [HostIssues]); re-read whenever the list becomes visible */
+    val issues = androidx.compose.runtime.mutableStateMapOf<String, String>()
+    fun reloadIssues() {
+        issues.clear()
+        saved.forEach { h -> HostIssues.get(getApplication(), h.address, h.port)?.let { issues["${h.address}:${h.port}"] = it } }
+    }
+    fun issueFor(h: Host): String? = issues["${h.address}:${h.port}"]
+    private fun setIssue(h: Host, issue: String) {
+        HostIssues.set(getApplication(), h.address, h.port, issue)
+        viewModelScope.launch { issues["${h.address}:${h.port}"] = issue }   // not during the getter's read
+    }
 
     fun startDiscovery() {
+        reloadIssues()
         if (discoveryJob?.isActive == true) return
         discoveryJob = viewModelScope.launch {
             Discovery.run(getApplication()) { found ->

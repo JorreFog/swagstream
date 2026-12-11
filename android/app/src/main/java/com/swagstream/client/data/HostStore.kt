@@ -54,3 +54,17 @@ class HostStore(ctx: Context) {
     fun upsert(h: Host) = save(load().filterNot { it.key == h.key || (it.address == h.address && it.port == h.port) } + h)
     fun remove(h: Host) = save(load().filterNot { it.key == h.key })
 }
+
+/**
+ * Why a saved host can't be used right now, shown instead of a bare "Needs pairing" (keyed by address:port).
+ * Written by the stream activity (hello rejected) and the host list (host identity changed); cleared by a
+ * successful pairing or stream start.
+ */
+object HostIssues {
+    const val REJECTED = "Host rejected this device (re-pair?)"
+    const val NEW_IDENTITY = "Host identity changed (re-pair?)"
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("host_issues", Context.MODE_PRIVATE)
+    fun get(ctx: Context, address: String, port: Int): String? = prefs(ctx).getString("$address:$port", null)
+    fun set(ctx: Context, address: String, port: Int, issue: String) = prefs(ctx).edit().putString("$address:$port", issue).apply()
+    fun clear(ctx: Context, address: String, port: Int) = prefs(ctx).edit().remove("$address:$port").apply()
+}
