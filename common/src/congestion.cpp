@@ -11,6 +11,9 @@ uint64_t SftCc::pacing_bps() const {
     double p = cest_bps_ > 0 ? cfg_.probe_gain * cest_bps_ : double(cfg_.link_cap_bps);
     // Never pace so slowly that a frame cannot leave within the air-time budget.
     p = std::max(p, rate_bps_ / cfg_.airtime_budget);
+    // Floor: pacing tied to a low capacity estimate keeps trains slow, so the estimate can never rise again
+    // (Odin run, KMS HDR: C_est stuck at 79 Mbit/s -> rate capped at 35 Mbit/s).
+    p = std::max(p, double(cfg_.min_pacing_bps));
     return uint64_t(std::min(p, double(cfg_.link_cap_bps)));
 }
 
@@ -104,7 +107,7 @@ void SftCc::on_train(const TrainReport& t) {
 
     // Capacity from the dispersion of the train, when the bottleneck stretched it. Jitter and interference
     // only ever make a train look slower, so keep the max over a short window (~0.5 s) of samples.
-    if (t.pkts_rx >= 6 && tr > 0) {
+    if (t.pkts_rx >= 8 && tr > 0) {  // small trains: Wi-Fi per-burst overhead dominates Tr
         double sample = double(t.bytes_rx) * 8.0 * 1e6 / tr;
         if (tr > ts * 1.1 + 50) {
             csamples_.push_back({t.first_rx, sample});

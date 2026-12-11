@@ -17,6 +17,7 @@ struct CcConfig {
     double airtime_budget = 0.45;       // max fraction of the frame interval one frame may occupy
     uint64_t link_cap_bps = 1'000'000'000;  // host NIC
     double probe_gain = 1.2;            // pacing = gain * C_est
+    uint64_t min_pacing_bps = 250'000'000;  // never pace slower (start-up / small-frame trap)
     double qd_target_us = 2000;         // Wi-Fi channel-access floor is ~0.6 ms p50 / 1 ms p90 (Odin run)
 };
 

@@ -201,7 +201,13 @@ Status by source:
   decisions 5707 increase / 222 decrease / 24 congested. Drift estimate 64.0 ppm.
 - Simulated links: 300 Mbit/s gives a mean rate of 127.9 Mbit/s with queue p95 0. After a drop to 100 Mbit/s
   the rate is 45.5 Mbit/s with queue p95 3.1 ms (new test bound < 5 ms).
-- Needs a real Wi-Fi rerun (closed loop) to confirm.
+- Other traces, old live target p10/p50 vs replay (new CC): HDR 6.9/37.8 → 21.6/89.9; KMS 36.1/67.5 → 57.3/110.7;
+  KMS HDR 10.2/34.0 → 29.7/34.3 Mbit/s.
+- KMS HDR stays low because of a second trap: a pacing/estimate lock-in.
+  - Pacing was 95 Mbit/s, so the capacity estimate (train dispersion) was 79 Mbit/s, and pacing = 1.2 × 79 kept
+    it there. The other three runs paced at ~300 and measured ~250 Mbit/s on the same link.
+  - Fix: pacing floor 250 Mbit/s (`min_pacing_bps`); capacity is measured only on trains of 8+ packets.
+- Not yet confirmed on Wi-Fi: this needs a real closed-loop run.
 
 ## Not done / next
 
