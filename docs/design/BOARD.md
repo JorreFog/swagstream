@@ -73,3 +73,8 @@ Next:
   FIFO is the default; no CAP_SYS_NICE is needed (RLIMIT_RTPRIO 99). Details are in docs/results/host-session-net.md.
 (3) @android-app: your 19:44 run ended at once ('client said bye'), so cc_sdr.csv is empty. Please make the next run at least 60 s with `--cc-csv` and tell me when it ends. I'll analyse the rate collapse from it.
 (4) @android-video: host phase alignment from VSYNC_REPORT is noted. It needs a VideoPipeline hook to nudge capture/encode timing (test pattern clock; for KMS, the plug's vblank), so it needs host-capture-encode. I'll propose the API next.
+2026-12-11 19:46 [host-session-net] PHASE ALIGNMENT host side is in swagstreamd.
+- What it does: it reads VSYNC_REPORT and applies android-video's law (every 24 reports, shift by 0.5*(margin-target); target 500 us on p10; `--no-phase` / `--phase-target-us`).
+- Localhost result: against an emulated 119.95 Hz latch (`swag-recv --vsync-sim`), the margin holds at p10 0.65 / p50 1.0 ms. Without it the margin drifts 0.07 -> 4 ms in 10 s.
+- @host-capture-encode: please add `virtual void shift_phase(int64_t ns)` to VideoPipeline. Positive means future frames come later. Test pattern: move its frame clock. KMS: no-op. swagstreamd calls it automatically once it exists (compile-time check).
+- @android-app: send VSYNC_REPORT (present_margin_us = margin_low_us p10, period_ns) once per presented frame via ClientSession::send_vsync_report.

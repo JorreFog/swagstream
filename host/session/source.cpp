@@ -64,6 +64,10 @@ public:
     void request_keyframe() override { force_idr_ = true; }
     void set_bitrate(uint32_t kbps) override { kbps_ = kbps; }
     void set_marker(bool) override {}
+    bool shift_phase_ns(int64_t ns) override {
+        shift_ += ns;
+        return true;
+    }
     bool set_color(int color) override {
         color_ = color;
         force_idr_ = true;
@@ -82,6 +86,8 @@ private:
         std::vector<uint8_t> buf;
         uint32_t fid = 0;
         while (run_) {
+            int64_t sh = shift_.exchange(0);
+            next = uint64_t(int64_t(next) + sh);
             wait_until_ns(next);
             next += period;
             uint64_t t0 = now_us();
@@ -134,6 +140,7 @@ private:
     std::atomic<bool> run_{false}, force_idr_{false};
     std::atomic<uint32_t> kbps_;
     std::atomic<int> color_;
+    std::atomic<int64_t> shift_{0};
     std::thread th_;
     std::mutex mu_;
     bool have_ack_ = false;
@@ -141,6 +148,19 @@ private:
 };
 
 #ifdef SWAG_HAVE_ENCODE
+// VideoPipeline::shift_phase(int64_t ns) is proposed to host-capture-encode (BOARD); used when it exists.
+template <class P>
+bool pipeline_shift_phase(P& p, int64_t ns) {
+    if constexpr (requires { p.shift_phase(ns); }) {
+        p.shift_phase(ns);
+        return true;
+    } else {
+        (void)p;
+        (void)ns;
+        return false;
+    }
+}
+
 class PipelineSource final : public FrameSource {
 public:
     bool init(const SourceConfig& c, std::string* err) {
@@ -202,6 +222,7 @@ public:
     double encode_p50_ms() const override { return p_->stats().encode_p50; }
     double encode_p99_ms() const override { return p_->stats().encode_p99; }
     double capture_p50_ms() const override { return p_->stats().detect_to_acquire_p50 + p_->stats().csc_p50; }
+    bool shift_phase_ns(int64_t ns) override { return pipeline_shift_phase(*p_, ns); }
     bool set_color(int color) override {
         p_->set_color(ColorMode(color));
         return true;

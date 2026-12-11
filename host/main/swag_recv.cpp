@@ -12,7 +12,9 @@
 //   FILE.cfgN.<ext>; every config is logged to FILE.configs.txt (colour fields, mastering, CLL) for test scripts.
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <chrono>
 #include <cinttypes>
 #include <csignal>
@@ -21,6 +23,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <sstream>
@@ -147,6 +150,10 @@ int main(int argc, char** argv) {
     std::string out_path, csv_path;
     uint32_t bitrate = 0, fps = 0, w = 0, h = 0;
     bool pad_test = false, nack = true, hdr_caps = false, toggle_via_request = false;
+    double vsync_hz = 0;  // > 0: emulate a display latch at this rate and send VSYNC_REPORT (phase alignment test)
+    std::deque<int32_t> margins;
+    uint64_t vsync_t0 = 0;
+    Percentiles margin_all(1 << 20), margin_win(8192);
     double nits_peak = 420, nits_avg = 210, nits_min = 0.323;
     HdrPref hdr_pref = HdrPref::Auto;
     std::vector<double> toggles;
@@ -163,6 +170,7 @@ int main(int argc, char** argv) {
         else if (a == "--no-nack") nack = false;
         else if (a == "--hdr") hdr_caps = true;
         else if (a == "--toggle-via-request") toggle_via_request = true;
+        else if (a == "--vsync-sim") vsync_hz = std::stod(next());
         else if (a == "--nits") sscanf(next().c_str(), "%lf,%lf,%lf", &nits_peak, &nits_avg, &nits_min);
         else if (a == "--hdr-pref") {
             std::string v = next();
@@ -291,6 +299,25 @@ int main(int argc, char** argv) {
             if (synth && !ok) wnd->synth_bad++;
         }
         if (synth) (ok ? synth_ok_total : synth_bad_total)++;
+        if (vsync_hz > 0 && sp) {
+            // Emulated latch: frame must be complete (+1 ms decode allowance) before the next latch edge.
+            const double period_us = 1e6 / vsync_hz;
+            if (!vsync_t0) vsync_t0 = f.complete_us;
+            double ready = double(f.complete_us - vsync_t0) + 1000.0;
+            double k = std::ceil(ready / period_us);
+            int32_t margin = int32_t(k * period_us - ready);
+            margins.push_back(margin);
+            if (margins.size() > 32) margins.pop_front();
+            std::vector<int32_t> m(margins.begin(), margins.end());
+            std::sort(m.begin(), m.end());
+            VsyncReport vr;
+            vr.last_vsync = vsync_t0 + uint64_t(k * period_us);
+            vr.period_ns = uint32_t(1e9 / vsync_hz);
+            vr.present_margin_us = m[m.size() / 10];
+            sp->send_vsync_report(vr);
+            margin_all.add(margin);
+            margin_win.add(margin);
+        }
         if (csv)
             std::fprintf(csv, "%u,%zu,%d,%u,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%.0f,%d,%" PRIu64 ",%d\n",
                          f.frame_id, f.size, (f.vflags & vflags::kKeyframe) ? 1 : 0, f.ref_delta, f.capture_ts,
@@ -383,6 +410,11 @@ int main(int argc, char** argv) {
             std::fflush(stdout);
             win.frames = win.bytes = win.synth_bad = win.keyframes = 0;
             win.lat.clear();
+            if (vsync_hz > 0) {
+                std::printf("        emulated latch margin (frame ready -> latch): p10 %.2f p50 %.2f p90 %.2f ms\n",
+                            margin_win.pct(0.1) / 1000, margin_win.pct(0.5) / 1000, margin_win.pct(0.9) / 1000);
+                margin_win.clear();
+            }
             win.spread.clear();
         }
         if (seconds > 0 && el >= seconds) break;

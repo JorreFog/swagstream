@@ -32,6 +32,8 @@ static void usage() {
                  "  --csv FILE          per-frame host timing CSV\n"
                  "  --cc-csv FILE       per-frame congestion-control trace CSV (train, queue delay, rate, action)\n"
                  "  --config DIR        config dir (default ~/.config/swagstream)\n"
+                 "  --no-phase          ignore the client's VSYNC_REPORT (no frame-timing phase alignment)\n"
+                 "  --phase-target-us N wanted client present margin (default 500, p10)\n"
                  "  --no-rt             don't ask for SCHED_FIFO on the net/synthetic threads\n"
                  "  -v                  verbose stats every second\n");
 }
@@ -81,6 +83,8 @@ int main(int argc, char** argv) {
         else if (a == "--config") o.config_dir = next();
         else if (a == "-v") o.verbose = true;
         else if (a == "--no-rt") o.rt = false;
+        else if (a == "--no-phase") o.phase_align = false;
+        else if (a == "--phase-target-us") o.phase_target_us = std::stoi(next());
         else { usage(); return a == "-h" || a == "--help" ? 0 : 2; }
     }
     if (!o.cc) o.max_kbps = o.start_kbps;

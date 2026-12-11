@@ -49,6 +49,8 @@ public:
     virtual void set_bitrate(uint32_t kbps) = 0;
     virtual void set_marker(bool on) = 0;
     virtual std::string describe() const = 0;
+    // Phase alignment: move all future capture/frame times by `ns` (positive = later). false = source can't.
+    virtual bool shift_phase_ns(int64_t ns) { (void)ns; return false; }
     // Live colour change (0 auto, 1 SDR, 2 HDR); next frame is an IDR. false = not supported -> restart the source.
     virtual bool set_color(int color) { (void)color; return false; }
     virtual void set_display(float max_nits, float avg_nits, float min_nits) { (void)max_nits, (void)avg_nits, (void)min_nits; }

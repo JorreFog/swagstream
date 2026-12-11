@@ -158,6 +158,24 @@ with the new VUI/SEI.
   The old pipeline re-create took 219 ms.
 - `hdr_signalling.sh` still passes 10/10.
 
+## Phase alignment (VSYNC_REPORT → frame timing)
+
+The host controller follows android-video's law: every 24 reports it shifts by 0.5 × (margin − target), with the
+margin wrapped into ±period/2, a 500 µs p10 target, steps clamped to ±period/4 and errors under 50 µs ignored.
+Localhost test: synthetic source, and `swag-recv --vsync-sim 119.95` emulates a display latch that drifts against
+the 120 Hz host clock. The emulated client margin is frame ready + 1 ms decode → next latch.
+
+| Run | margin p10 / p50 / p90, second 1 → 11 |
+|---|---|
+| phase alignment on | 0.17/0.58/8.23 → **0.63-0.66 / 0.98-1.03 / 1.14-1.18 ms** (56 shifts, +3.65 ms total) |
+| `--no-phase` | 0.07/7.86/8.29 → 0.33/0.69/0.91 → … → 3.61/4.03/4.23 ms (drifting; it wraps every ~20 s) |
+
+Status by source:
+- Synthetic: works.
+- Test pattern: needs `VideoPipeline::shift_phase(int64_t ns)` from host-capture-encode. It is wired already
+  and detected at compile time.
+- KMS: no clock to shift.
+
 ## Not done / next
 
 - Real Wi-Fi run Odin ↔ swagstreamd (firewall is now open for 9900-9909/udp): CC + FEC + pacing on the real link.

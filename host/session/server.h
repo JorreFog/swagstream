@@ -49,7 +49,9 @@ struct ServerOptions {
     std::string csv_path;       // per-frame host timing CSV
     std::string cc_csv_path;    // per-TRAIN_REPORT congestion-control trace CSV
     bool verbose = false;
-    bool rt = true;             // SCHED_FIFO for the net + synthetic source threads (best effort)
+    bool rt = true;
+    bool phase_align = true;    // follow the client's VSYNC_REPORT (sources that can shift their clock)
+    int phase_target_us = 500;  // wanted present margin (client sends the p10 margin)             // SCHED_FIFO for the net + synthetic source threads (best effort)
 };
 
 class Session;

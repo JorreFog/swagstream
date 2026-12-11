@@ -189,6 +189,9 @@ void Session::on_control(std::vector<ControlMsg>&& raw, uint64_t now) {
                 send_control_now(MsgType::ClockPong, r.encode());
                 break;
             }
+            case MsgType::VsyncReport:
+                on_vsync(VsyncReport::decode(m.body));
+                break;
             case MsgType::ClientStats:
                 last_client_stats_ = ClientStats::decode(m.body);
                 break;
@@ -669,6 +672,31 @@ void Session::handle_nack(const std::vector<NackEntry>& v) {
     nack_repairs_ += resend.size();
 }
 
+// Phase alignment (android-video's law, docs/results/android-video.md): the client reports how early the newest
+// frame was ready before its compositor latch (present_margin_us, p10 over 32 frames). Every 24 reports move
+// the host frame timing by half the error so the margin settles at the target: late frames (margin below
+// target) start earlier, early ones later. Only sources that can move their clock take part (test pattern via
+// VideoPipeline::shift_phase when available, synthetic); KMS capture follows the plug/game.
+void Session::on_vsync(const VsyncReport& r) {
+    if (!o_.phase_align || !src_ || !r.period_ns) return;
+    last_margin_us_ = r.present_margin_us;
+    if (++vsync_reports_ % 24 != 0) return;
+    const double period = double(r.period_ns) / 1000.0;
+    double m = double(r.present_margin_us);
+    while (m > period / 2) m -= period;
+    while (m <= -period / 2) m += period;
+    double err = m - double(o_.phase_target_us);
+    double shift_us = std::clamp(0.5 * err, -period / 4, period / 4);
+    if (std::abs(shift_us) < 50) return;  // inside the noise
+    if (src_->shift_phase_ns(int64_t(shift_us * 1000))) {
+        phase_shift_total_us_ += shift_us;
+        phase_shifts_++;
+    } else if (!phase_warned_) {
+        phase_warned_ = true;
+        std::fprintf(stderr, "swagstreamd: phase alignment: this video source cannot shift its frame timing\n");
+    }
+}
+
 void Session::send_stats(uint64_t now) {
     HostStats hs;
     double secs = double(int64_t(now - stats_window_start_)) / 1e6;
@@ -706,14 +734,15 @@ void Session::send_stats(uint64_t now) {
         std::fprintf(stderr,
                      "swagstreamd: %.0fs sent %u fr (IDR %u) | rate tgt %u act %u cap %u kbit/s | fec %.1f%% | "
                      "send p50 %u us | nack %u | loss %u/%u burst %u | client fr rx %u dec %u pres %u drop %u, "
-                     "decode p50 %u us | cc qd %.0f us trend %.0f, last 1 s hold/inc/dec/cong %u/%u/%u/%u, min parity %d\n",
+                     "decode p50 %u us | cc qd %.0f us trend %.0f, last 1 s hold/inc/dec/cong %u/%u/%u/%u, min parity %d | phase margin %d us, %u shifts, total %+.0f us\n",
                      double(now - created_) / 1e6, hs.frames_sent, hs.idr_count, hs.target_bitrate_kbps,
                      hs.actual_bitrate_kbps, hs.est_capacity_kbps, hs.fec_permille / 10.0, hs.send_us_p50,
                      hs.nack_repairs, last_loss_.lost_total, last_loss_.rx_total, last_loss_.max_burst,
                      last_client_stats_.frames_rx, last_client_stats_.frames_decoded,
                      last_client_stats_.frames_presented, last_client_stats_.frames_dropped,
                      last_client_stats_.decode_us_p50, cc_qd_, cc_trend_, unsigned(cc_act_[0]), unsigned(cc_act_[1]),
-                     unsigned(cc_act_[2]), unsigned(cc_act_[3]), cc_minp_);
+                     unsigned(cc_act_[2]), unsigned(cc_act_[3]), cc_minp_, last_margin_us_, unsigned(phase_shifts_),
+                     phase_shift_total_us_);
     }
 }
 

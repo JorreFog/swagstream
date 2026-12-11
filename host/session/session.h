@@ -61,6 +61,7 @@ private:
     void handle_nack(const std::vector<NackEntry>& v);
     void check_lost(uint64_t now);
     void send_stats(uint64_t now);
+    void on_vsync(const VsyncReport& r);
     void on_audio(const uint8_t* p, size_t n, uint64_t t);
 
     const ServerOptions& o_;
@@ -128,6 +129,11 @@ private:
     double cc_qd_ = 0, cc_trend_ = 0;
     uint64_t cc_act_[4] = {}, cc_act_prev_[4] = {};
     int cc_minp_ = 1;
+    // phase alignment
+    uint64_t vsync_reports_ = 0, phase_shifts_ = 0;
+    int32_t last_margin_us_ = 0;
+    double phase_shift_total_us_ = 0;
+    bool phase_warned_ = false;
     uint64_t created_ = 0;
 };
 
