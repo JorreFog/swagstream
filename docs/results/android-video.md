@@ -8,8 +8,9 @@ summarise one with `video/tools/frames_summary.py <csv>`.
 
 ## Setup
 
-- Device: Odin 2 Portal (SM8550, Android 13), panel pinned at 120 Hz, window brightness 0.05 during runs
-  (OLED rule), screen put to sleep after every run.
+- Device: Odin 2 Portal (SM8550, Android 13), panel pinned at 120 Hz. Runs before 19:23 used window brightness
+  0.05; the test app now uses the user's brightness, with `dim=1` as an opt-in. The screen was put to sleep
+  after every run. Brightness does not affect these timings.
 - Clips were made on the host with NVENC: `hevc_nvenc -preset p1 -tune ull -profile:v main10`, CBR, 1-frame
   VBV, no B-frames, a single IDR, BT.709 limited, 1920x1080 at 120 fps. The source is testsrc2 plus temporal
   noise so that every frame is expensive. Measured average rates:
@@ -127,6 +128,6 @@ lock. The 1-second window covers only one phase, so the comparison is weak.
 
 - Network arrival (rx first/last packet), the host clock mapping and input->photon all need the real host.
   `swv_set_clock` and the CSV `present_host_ns` column exist but are untested.
-- HDR10 output has not been tested yet.
+- HDR10: see `docs/results/hdr.md`.
 - The phase-lock numbers come from a client-side emulation. A host-side loop adds network jitter to the
   arrival time.

@@ -22,10 +22,18 @@ public class TestActivity extends Activity implements SurfaceHolder.Callback {
         super.onCreate(b);
         String args = getIntent().getStringExtra("args");
         if (args == null) args = "";
-        float bright = 0.05f;
-        for (String kv : args.split(" ")) if (kv.startsWith("bright=")) bright = Float.parseFloat(kv.substring(7));
+        // Default: the user's own brightness (the owner watches runs; HDR tests need the real panel level).
+        // Dimming only on explicit opt-in for unattended soak runs: dim=1 (or bright=<0..1>), never with hdr=1.
+        float bright = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+        boolean hdr = false;
+        for (String kv : args.split(" ")) {
+            if (kv.equals("dim=1")) bright = 0.05f;
+            else if (kv.startsWith("bright=")) bright = Float.parseFloat(kv.substring(7));
+            else if (kv.equals("hdr=1")) hdr = true;
+        }
+        if (hdr) bright = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
         WindowManager.LayoutParams lp = getWindow().getAttributes();
-        lp.screenBrightness = bright;            // OLED rule: dim; brightness is not what we measure
+        lp.screenBrightness = bright;
         lp.preferMinimalPostProcessing = true;
         getWindow().setAttributes(lp);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);  // only while a run is active

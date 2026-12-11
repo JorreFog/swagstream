@@ -1,0 +1,18 @@
+--- t=6 (HDR)
+layer:   <not found>
+hwc:      rel 1 | 0 | 0 | DEVICE | ROT_90 | 0 0 1080 1920 | 0.0 0.0 1920.0 1080.0 | 120.00 Hz ExactOrMultiple SeamedAndSeamless [*]
+hwc buf: composition: Device/Device alpha: 255 format:   Y_CBCR_420_TP10_UBWC dataspace:0x09c60000
+display: HWC Support: wideColorGamut=true hdr10plus=false hdr10=true hlg=true dv=false metadata=3 
+FAIL (hdr)
+--- t=14 (SDR)
+layer:   <not found>
+hwc:      rel 1 | 0 | 0 | DEVICE | ROT_90 | 0 0 1080 1920 | 0.0 0.0 1920.0 1080.0 | 120.00 Hz ExactOrMultiple SeamedAndSeamless [*]
+hwc buf: composition: Device/Device alpha: 255 format:   Y_CBCR_420_TP10_UBWC dataspace:0x10810000
+display: HWC Support: wideColorGamut=true hdr10plus=false hdr10=true hlg=true dv=false metadata=3 
+PASS (sdr)
+--- t=22 (HDR)
+layer:   <not found>
+hwc:      rel 1 | 0 | 0 | DEVICE | ROT_90 | 0 0 1080 1920 | 0.0 0.0 1920.0 1080.0 | 120.00 Hz ExactOrMultiple SeamedAndSeamless [*]
+hwc buf: composition: Device/Device alpha: 255 format:   Y_CBCR_420_TP10_UBWC dataspace:0x09c60000
+display: HWC Support: wideColorGamut=true hdr10plus=false hdr10=true hlg=true dv=false metadata=3 
+FAIL (hdr)

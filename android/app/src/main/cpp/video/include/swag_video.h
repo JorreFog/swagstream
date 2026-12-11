@@ -43,21 +43,39 @@ enum swv_present_mode {
 #define SWV_F_PRIO_REALTIME    (1u << 6) /* also send KEY_PRIORITY=0 (real-time) - experiment */
 #define SWV_F_NO_OPRATE        (1u << 7) /* do not send KEY_OPERATING_RATE - experiment */
 
+/* HDR10 static metadata (SMPTE ST 2086 mastering display + CTA-861.3 content light level).
+ * Chromaticities are CIE 1931 x,y; luminances in cd/m2. max_cll / max_fall 0 = unknown. */
+typedef struct swv_hdr_meta {
+    float primaries[3][2];   /* R, G, B */
+    float white[2];
+    float max_mastering_nits, min_mastering_nits;
+    float max_cll, max_fall;
+} swv_hdr_meta;
+
 typedef struct swv_config {
     ANativeWindow *window;  /* SurfaceView surface (ANativeWindow_fromSurface). Session acquires a ref. */
     int codec;              /* enum swv_codec */
     int width, height;      /* coded stream size */
     int fps;                /* nominal stream rate, e.g. 120 */
     int bit_depth;          /* 8 or 10 */
-    int hdr;                /* 0 = SDR BT.709, 1 = HDR10 (BT.2020 PQ) - HDR path not finished yet */
+    int hdr;                /* 0 = SDR BT.709 (8- or 10-bit), 1 = HDR10 (BT.2020 PQ, needs bit_depth 10) */
     int present_mode;       /* enum swv_present_mode */
     uint32_t flags;         /* SWV_F_* */
     int telemetry_frames;   /* ring size for per-frame records (0 = 65536) */
+    int full_range;         /* 0 = limited (default, what NVENC sends), 1 = full */
+    /* HDR10 metadata from the host (hdr=1). NULL = defaults: BT.2020 primaries, D65, mastering 0.005-420 nits
+     * (the host tone-maps to the Odin panel, docs/design/HDR.md), CLL/FALL unknown. Copied. */
+    const swv_hdr_meta *hdr_meta;
 } swv_config;
+
+/* Switching HDR <-> SDR mid-session: swv_destroy() + swv_create() with the new config on the same window
+ * (verified by the test app, see docs/results/hdr.md). Metadata changes without a mode change: */
+int swv_set_hdr_metadata(swv_session *s, const swv_hdr_meta *m);
 
 /* swv_submit flags */
 #define SWV_IN_KEYFRAME   (1u << 0) /* data starts an IDR / key frame (with parameter sets) */
-#define SWV_IN_PARTIAL    (1u << 1) /* more data of this frame follows (slice/stripe); queued as PARTIAL_FRAME */
+#define SWV_IN_PARTIAL    (1u << 1) /* more data of this frame follows (slice): copied into the decoder's input
+                                       buffer now, queued with the last part (PARTIAL_FRAME is broken on c2.qti) */
 #define SWV_IN_CODEC_CFG  (1u << 2) /* data is codec config only (VPS/SPS/PPS or AV1 seq header) */
 
 /* Per-frame receive metadata (from the depacketiser in common/). Zero = unknown. */
@@ -88,6 +106,15 @@ typedef void (*swv_marker_fn)(void *ctx, uint32_t frame_id, uint32_t marker_bits
                               int64_t t_present_ns);
 int swv_set_marker(swv_session *s, int x, int y, int cell_px, int cells, swv_marker_fn fn, void *ctx);
 
+/* Code-value probe for HDR/SDR pixel-accuracy tests (docs/design/HDR.md tests 3-4): every `every_n`-th decoded
+ * frame, the decoder output is read back on the GPU (raw Y'CbCr via GL_EXT_YUV_target, no colour conversion)
+ * at up to 32 points; each value is the mean of an 8x8 block centred on the point (luma-plane coordinates).
+ * Codes are in the stream bit depth (0..1023 for 10-bit). Calls fn(ctx, frame_id, n, codes[3*n] = Y,Cb,Cr...)
+ * on the reader thread. Shares the reader thread with the marker; SC mode only. fn = NULL disables. */
+typedef struct swv_probe_point { int x, y; } swv_probe_point;
+typedef void (*swv_probe_fn)(void *ctx, uint32_t frame_id, int n, const float *codes);
+int swv_set_probe(swv_session *s, const swv_probe_point *pts, int n, int every_n, swv_probe_fn fn, void *ctx);
+
 typedef struct swv_stats {
     uint64_t frames_in, frames_decoded, frames_presented, frames_dropped; /* since create */
     double fps_presented;                 /* over the last second */
@@ -115,6 +142,8 @@ typedef struct swv_vsync {
     int64_t period_ns;       /* measured latch-to-latch period (median) */
     int32_t margin_us;       /* median (latch - decoded) over the last 16 latched frames */
     int32_t samples;         /* frames that contributed (0 = no data yet) */
+    int32_t margin_low_us;   /* 10th percentile of the margin over the last 32 latched frames: covers decode
+                                jitter; a controller aiming margin_low at ~+0.5 ms keeps >= 90 % of frames safe */
 } swv_vsync;
 int swv_get_vsync(swv_session *s, swv_vsync *out);
 /* One dim overlay line, e.g. "120.0 fps  dec 1.4  pres 12.1  tot 14.2 ms  drop 0" */

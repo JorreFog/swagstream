@@ -1,0 +1,1 @@
+isOpaque=true hasProtectedContent=false isColorspaceAgnostic=false dataspace=BT2020_PQ (163971072) hdr metadata types=2 dimming enabled=true colorTransform=[[1.000,0.000,0.000,0.000][0.000,1.000,0.000,0.000][0.000,0.000,1.000,0.000][0.000,0.000,0.000,1.000]] 

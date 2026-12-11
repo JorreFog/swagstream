@@ -3,7 +3,7 @@
 //   adb shell am start -n dev.swagstream.videotest/.TestActivity --es args "mode=sc secs=20"
 // Args (space separated key=value): clip=<file in externalDataPath> mode=sc|direct fps=120 secs=20
 //   novendor=1 nofence=1 noadpf=1 oneinflight=1 nolldec=1 parts=N (split each AU into N NAL-aligned parts fed
-//   over spread_us) spread_us=1000 bright=0.05 out=<name> (CSV + summary into externalDataPath)
+//   over spread_us) spread_us=1000 dim=1|bright=<0..1> (opt-in dimming for unattended runs; default = user brightness, never dimmed with hdr=1) out=<name> (CSV + summary into externalDataPath)
 #include <android/native_window_jni.h>
 #include <fcntl.h>
 #include <media/NdkMediaExtractor.h>
@@ -13,7 +13,9 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <algorithm>
 #include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -57,6 +59,26 @@ struct MarkerCheck {
     std::atomic<int64_t> first_bad{-1};
 };
 MarkerCheck g_mk;
+
+// probe=x:y,x:y,... : mean decoded Y'CbCr codes at those points over the run
+struct ProbeAcc {
+    std::mutex mu;
+    std::vector<std::pair<int, int>> pts;
+    std::vector<double> sum;  // 3 per point
+    std::vector<double> mn, mx;
+    int frames = 0;
+};
+ProbeAcc g_pr;
+
+void on_probe(void *, uint32_t, int n, const float *c) {
+    std::lock_guard<std::mutex> l(g_pr.mu);
+    for (int i = 0; i < 3 * n; i++) {
+        g_pr.sum[i] += c[i];
+        g_pr.mn[i] = std::min(g_pr.mn[i], (double)c[i]);
+        g_pr.mx[i] = std::max(g_pr.mx[i], (double)c[i]);
+    }
+    g_pr.frames++;
+}
 
 void on_marker(void *, uint32_t id, uint32_t bits, int64_t t_dec, int64_t t_pres) {
     bool expect = ((id % g_mk.clip_frames) % 48) < 24;
@@ -132,6 +154,7 @@ std::string run() {
     cfg.height = h;
     cfg.fps = fps;
     cfg.bit_depth = argi("bits", 10);
+    cfg.hdr = argi("hdr", 0);
     cfg.present_mode = arg("mode", "sc") == "direct" ? SWV_PRESENT_DIRECT : SWV_PRESENT_SURFACECONTROL;
     if (argi("novendor", 0)) cfg.flags |= SWV_F_NO_VENDOR_KEYS;
     if (argi("nofence", 0)) cfg.flags |= SWV_F_NO_FENCE_KEYS;
@@ -145,6 +168,29 @@ std::string run() {
 
     g_mk.clip_frames = samples.size();
     g_mk.ok = 0; g_mk.bad = 0; g_mk.first_bad = -1;
+    {
+        std::lock_guard<std::mutex> l(g_pr.mu);
+        g_pr.pts.clear();
+        std::string pl = arg("probe", "");
+        size_t i = 0;
+        while (i < pl.size()) {
+            size_t j = pl.find(',', i);
+            if (j == std::string::npos) j = pl.size();
+            std::string xy = pl.substr(i, j - i);
+            size_t c = xy.find(':');
+            if (c != std::string::npos) g_pr.pts.push_back({atoi(xy.c_str()), atoi(xy.c_str() + c + 1)});
+            i = j + 1;
+        }
+        g_pr.sum.assign(3 * g_pr.pts.size(), 0);
+        g_pr.mn.assign(3 * g_pr.pts.size(), 1e9);
+        g_pr.mx.assign(3 * g_pr.pts.size(), -1e9);
+        g_pr.frames = 0;
+    }
+    if (!g_pr.pts.empty()) {
+        std::vector<swv_probe_point> pp;
+        for (auto &p : g_pr.pts) pp.push_back({p.first, p.second});
+        TLOG("probe armed: %d", swv_set_probe(s, pp.data(), (int)pp.size(), argi("probe_every", 10), on_probe, nullptr));
+    }
     if (argi("marker", 0)) TLOG("marker armed: %d", swv_set_marker(s, w - 96, 32, 64, 1, on_marker, nullptr));
     int secs = argi("secs", 20), parts = argi("parts", 1), spread_us = argi("spread_us", 1000);
     int accumulate = argi("accumulate", 0);
@@ -167,7 +213,8 @@ std::string run() {
         if (pl && i > 0 && i % 24 == 0) {
             swv_vsync vs;
             if (swv_get_vsync(s, &vs) == 0 && vs.samples >= 8) {
-                int64_t e = (int64_t)vs.margin_us * 1000 - (int64_t)target_us * 1000;
+                int64_t m = argi("pl_low", 0) ? vs.margin_low_us : vs.margin_us;
+                int64_t e = m * 1000 - (int64_t)target_us * 1000;
                 if (e > vs.period_ns / 2) e -= vs.period_ns;
                 shift += e / 2;
             }
@@ -219,8 +266,24 @@ std::string run() {
              (unsigned long long)st.frames_dropped, fails, st.decode_p50, st.decode_p95, st.decode_p99, st.present_p50,
              st.present_p95, st.present_p99, st.total_p50, st.total_p95, st.total_p99, st.latch_slack_p50, lines,
              g_mk.ok.load(), g_mk.bad.load(), (long long)g_mk.first_bad.load());
+    std::string r = res;
+    {
+        std::lock_guard<std::mutex> l(g_pr.mu);
+        if (!g_pr.pts.empty()) {
+            char b[256];
+            snprintf(b, sizeof b, " probe_frames=%d", g_pr.frames);
+            r += b;
+            for (size_t i = 0; i < g_pr.pts.size() && g_pr.frames; i++) {
+                snprintf(b, sizeof b, " p%zu@%d:%d=Y%.1f[%.0f-%.0f]/Cb%.1f/Cr%.1f", i, g_pr.pts[i].first,
+                         g_pr.pts[i].second, g_pr.sum[3 * i] / g_pr.frames, g_pr.mn[3 * i], g_pr.mx[3 * i],
+                         g_pr.sum[3 * i + 1] / g_pr.frames, g_pr.sum[3 * i + 2] / g_pr.frames);
+                r += b;
+            }
+        }
+    }
+    if (argi("hold_ms", 0)) usleep(argi("hold_ms", 0) * 1000);
     swv_destroy(s);
-    return res;
+    return r;
 }
 
 }  // namespace
@@ -242,7 +305,30 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_swagstream_videotest_TestActivity_
     env->ReleaseStringUTFChars(jdir, d);
     g_quit = false;
     g_win = ANativeWindow_fromSurface(env, surface);
-    std::string r = run();
+    // seq=clip:hdr:secs,clip:hdr:secs,... : consecutive sessions on the same window (mid-session switch test)
+    std::string r;
+    std::string seq = arg("seq", "");
+    if (seq.empty()) {
+        r = run();
+    } else {
+        std::string base = arg("out", "run");
+        size_t i = 0;
+        int k = 0;
+        while (i < seq.size() && !g_quit.load()) {
+            size_t j = seq.find(',', i);
+            if (j == std::string::npos) j = seq.size();
+            std::string e = seq.substr(i, j - i);
+            size_t c1 = e.find(':'), c2 = e.find(':', c1 + 1);
+            g_args["clip"] = e.substr(0, c1);
+            g_args["hdr"] = e.substr(c1 + 1, c2 - c1 - 1);
+            g_args["secs"] = e.substr(c2 + 1);
+            g_args["out"] = base + "_" + std::to_string(k++);
+            std::string one = run();
+            TLOG("SEQ %s", one.c_str());
+            r += (r.empty() ? "" : " || ") + one;
+            i = j + 1;
+        }
+    }
     ANativeWindow_release(g_win);
     g_win = nullptr;
     return env->NewStringUTF(r.c_str());

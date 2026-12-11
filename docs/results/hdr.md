@@ -88,3 +88,111 @@ Pattern with 0.3 noise, HEVC P1, split 2, 1080p120, 5 s each:
 - **FP16 (scRGB) scan-out → PQ:** the code exists but is untested, because KWin always scanned out AB30 PQ here.
 - **HLG:** signalling only (transfer 18); no HLG tone map.
 - **Restore state:** the plug was set back to SDR 1080p120 after each run.
+
+## Client (android-video), Odin 2 Portal, 2026-12-11
+
+These are local clip tests without the host. The test app (`android/app/src/main/cpp/video/testapp/`) feeds
+x265 Main10 clips at 120 fps through the real `swv_*` path in SurfaceControl mode. The clips come from
+`video/tools/make_test_clips.sh`:
+
+- **`clip_hdr.mp4`**: BT.2020 / PQ / limited range, HDR10 SEI with mastering 0.005-420 nits and
+  MaxCLL 1000 / MaxFALL 400.
+- **`clip_sdrp.mp4`**: BT.709, 10-bit.
+
+Both clips have six 256x256 flat patches in the top band, centred at x = 192 + 320i, y = 192, with moving
+testsrc2 content below. HDR patch luma codes are the PQ limited-range codes for 0.5 / 100 / 203 / 420 / 1000
+nits (167 / 509 / 573 / 640 / 723), plus black (64). SDR patch codes are 100 / 300 / 502 / 700 / 940, plus 64.
+Cb and Cr are 512 everywhere.
+
+**Brightness caveat:** the runs in this section before 19:23 used a forced window brightness of 0.05. That
+was the test app's old default, now removed: the app uses the user's brightness, and `dim=1` is an opt-in
+that is never applied with `hdr=1`. The checks below do not depend on panel brightness (they cover signalling,
+decoded code values and latency). How HDR looks has not been judged yet. That needs the owner's eyes at
+normal brightness (HDR.md test 5).
+
+### What the client sends
+
+- **Decoder format** (when `hdr=1`):
+  - `KEY_COLOR_STANDARD` = BT2020 (6);
+  - `KEY_COLOR_TRANSFER` = ST2084 (6);
+  - `KEY_COLOR_RANGE` = limited (2), or full when `swv_config.full_range` is set;
+  - `KEY_HDR_STATIC_INFO`: always a 25-byte CTA-861.3 type-1 blob, never null. It is built from
+    `swv_config.hdr_meta`. When that is NULL the defaults are BT.2020 primaries, D65 white, mastering
+    0.005-420 nits (the host tone-maps to the panel) and CLL/FALL 0.
+  - `swv_set_hdr_metadata()` updates the blob through `AMediaCodec_setParameters` and the layer on the next
+    frame.
+- **SDR**: BT.709 (1), SDR_VIDEO (3), limited range, no HDR info.
+- **Layer**: `ASurfaceTransaction_setBufferDataSpace(BT2020_PQ)` or `BT709` on the first frame, plus HDR
+  metadata.
+- **Android 13 limitation:** the NDK creates a fresh `HdrMetadata` in each `setHdrMetadata_*` call, so the
+  second call wipes the first. Measured: with smpte2086 then cta861_3, SurfaceFlinger showed
+  `hdr metadata types=2`. Only one type can reach the layer, so the client sends CTA-861.3 first and
+  SMPTE 2086 last, giving `types=1`. The mastering luminance is what HWC uses.
+
+### Test 2: signalling seen by SurfaceFlinger — PASS
+
+`video/tools/check_hdr_sf.sh` was run 6 s into a 10 s HDR run. Output
+(`android-video/hdr_sf_check_hdr.txt`):
+
+```
+layer:   dataspace=BT2020_PQ (163971072) hdr metadata types=1
+hwc:      rel 1 | 0 | 0 | DEVICE | ROT_90 | 0 0 1080 1920 | 0.0 0.0 1920.0 1080.0 | 120.00 Hz ExactOrMultiple SeamedAndSeamless [*]
+hwc buf: composition: Device/Device alpha: 255 format:   Y_CBCR_420_TP10_UBWC dataspace:0x09c60000
+display: HWC Support: wideColorGamut=true hdr10plus=false hdr10=true hlg=true dv=false metadata=3
+PASS (hdr)
+```
+
+The video layer reaches the HWC as a DEVICE overlay in 10-bit TP10_UBWC with dataspace 0x09c60000
+(BT2020_PQ). There is no GPU composition and no tone-mapping by SurfaceFlinger's GPU path. The display HDR
+mode could not be confirmed separately: `dumpsys display` shows `mIsHdrLayerPresent=false`. That is probably
+because this firmware registers no HDR listener (`mRefreshRateInHbmHdr: 0`), but this is unverified.
+
+### Tests 3/4, client half: decoded code values — PASS (exact)
+
+The decoded output was read back with `swv_set_probe`. It samples raw Y'CbCr through GLES
+`GL_EXT_YUV_target` (no colour conversion), averages an 8x8 block per point, and runs every 10th frame.
+Results (`android-video/hdr_seq_results.txt`):
+
+| clip | probed frames | Y at patches 0..5 (min-max over all probed frames) | Cb / Cr |
+|---|---|---|---|
+| HDR | 96 | 167, 509, 573, 640, 723, 64 (min = max) | 512 / 512 |
+| SDR 10-bit | 96 | 100, 300, 502, 700, 940, 64 (min = max) | 512 / 512 |
+| HDR again | 96 | 167, 509, 573, 640, 723, 64 | 512 / 512 |
+
+The values are bit-exact against the encoded source, so the decode path does not alter code values. Test 4
+(host tone-mapping to 420 nits, SDR white at 203 nits) needs the host's HDR test pattern. The client side is
+ready: probe points in a `swv_set_probe` call, results in the callback.
+
+### Test 6, client half: SDR fallback + switching mid-session — PASS
+
+The run was HDR -> SDR -> HDR (8 s each) on the same SurfaceView window, with `swv_destroy` + `swv_create`
+for each change and no app restart (`seq=` mode). Results:
+
+- each phase decoded 958-960 of 960 frames;
+- the probe values were correct in every phase (table above);
+- the HWC buffer dataspace followed the switches: 0x09c60000 (PQ) -> 0x10810000 (BT.709) -> 0x09c60000.
+
+The layer-line check in `hdr_sf_check_seq.txt` says "not found / FAIL". That was a bug in the first version
+of the script, which grepped too few lines after the layer header. The HWC lines in the same file show the
+correct dataspaces, and the fixed script passes (test 2 above).
+
+### Test 7: latency HDR vs SDR — no difference
+
+Both runs used the same phase-locked feed (target 1.0 ms) and x265 clips of similar rate:
+
+| run | decode p50 / p95 | queued -> present p50 / p95 |
+|---|---|---|
+| HDR (`h_plhdr`) | 2.85 / 4.56 ms | 14.25 / 15.32 ms |
+| SDR 10-bit (`h_plsdr`) | 2.84 / 4.46 ms | 14.20 / 14.96 ms |
+
+The p99 is about 22.5 ms in both runs (8-10 % of frames missed a latch). The x265 clips have bimodal decode
+time (1.5-5 ms), which a median-based 1.0 ms target cannot cover. Aiming the 10th-percentile margin
+(`swv_vsync.margin_low_us`, new) at 0.5 ms instead gave p50 14.72 / p95 15.66 / p99 15.85 ms with 2.3 %
+misses (`h_pllow`, SDR clip, user brightness).
+
+### Open (client)
+
+- The real host stream, with host metadata passed through `swv_config.hdr_meta`, protocol fields
+  (host-session-net) and the HDR toggle UI (android-app).
+- Visual check at normal brightness (test 5).
+- AV1 HDR has not been tested (same code path; the AV1 decoder lists Main10HDR10).

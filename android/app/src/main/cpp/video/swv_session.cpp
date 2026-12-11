@@ -1,7 +1,9 @@
 // swagstream video session: AMediaCodec (async) -> AImageReader -> ASurfaceControl, or direct-to-window.
 #include <android/hardware_buffer.h>
 #include <android/data_space.h>
+#include <android/hdr_metadata.h>
 #include <android/performance_hint.h>
+#include <math.h>
 #include <android/surface_control.h>
 #include <media/NdkImage.h>
 #include <media/NdkImageReader.h>
@@ -116,7 +118,16 @@ struct swv_session {
     std::atomic<MarkerReader *> marker{nullptr};
     swv_marker_fn marker_fn = nullptr;
     void *marker_ctx = nullptr;
-    struct Hold { bool release_requested; int fence; };
+    struct Hold { int refs; bool release_requested; int fence; };
+    std::atomic<MarkerReader *> probe{nullptr};
+    swv_probe_fn probe_fn = nullptr;
+    void *probe_ctx = nullptr;
+    int probe_every = 1;
+    std::atomic<uint32_t> probe_count{0};
+    // HDR metadata (hdr=1)
+    std::mutex hdr_mu;
+    swv_hdr_meta hdr_meta{};
+    std::atomic<bool> hdr_dirty{true};
     std::mutex img_mu;
     std::map<AImage *, Hold> marker_hold;  // images the marker reader still reads; release deferred
 
@@ -127,7 +138,8 @@ struct swv_session {
             std::lock_guard<std::mutex> l(img_mu);
             auto it = marker_hold.find(img);
             if (it != marker_hold.end()) {
-                it->second = {true, fence};
+                it->second.release_requested = true;
+                it->second.fence = fence;
                 return;
             }
         }
@@ -137,11 +149,12 @@ struct swv_session {
         {
             std::lock_guard<std::mutex> l(img_mu);
             auto it = marker_hold.find(img);
-            if (it != marker_hold.end()) {
+            if (it != marker_hold.end() && --it->second.refs <= 0) {
                 if (it->second.release_requested) AImage_deleteAsync(img, it->second.fence);
                 marker_hold.erase(it);
             }
         }
+        if (bits == -2) return;  // probe job: no marker bookkeeping
         if (FrameRec *r = rec_if(id)) {
             r->marker_bits = bits;
             try_report_marker(id);
@@ -261,14 +274,18 @@ void on_image(void *ctx, AImageReader *reader) {
             }
         }
         s->frames_decoded++;
-        if (MarkerReader *mk = s->marker.load()) {
+        MarkerReader *mk = s->marker.load();
+        MarkerReader *pr = s->probe.load();
+        if (pr && (s->probe_count++ % (uint32_t)s->probe_every) != 0) pr = nullptr;
+        if (mk || pr) {
             AHardwareBuffer *ahb = nullptr;
             if (AImage_getHardwareBuffer(img, &ahb) == AMEDIA_OK && ahb) {
                 {
                     std::lock_guard<std::mutex> l(s->img_mu);
-                    s->marker_hold[img] = {false, -1};
+                    s->marker_hold[img] = {(mk ? 1 : 0) + (pr ? 1 : 0), false, -1};
                 }
-                mk->push(id, img, ahb, fence >= 0 ? dup(fence) : -1);
+                if (mk) mk->push(id, img, ahb, fence >= 0 ? dup(fence) : -1);
+                if (pr) pr->push(id, img, ahb, fence >= 0 ? dup(fence) : -1);
             }
         }
         s->present_image(id, img, fence);
@@ -342,6 +359,24 @@ void swv_session::present_image(uint32_t id, AImage *img, int fence) {
                                                            ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS);
         geometry_set = true;
         SWV_LOGI("SC geometry src %d,%d-%d,%d dst %dx%d", crop.left, crop.top, crop.right, crop.bottom, win_w, win_h);
+    }
+    if (cfg.hdr && hdr_dirty.exchange(false)) {
+        swv_hdr_meta m;
+        {
+            std::lock_guard<std::mutex> hl(hdr_mu);
+            m = hdr_meta;
+        }
+        AHdrMetadata_smpte2086 st{{m.primaries[0][0], m.primaries[0][1]}, {m.primaries[1][0], m.primaries[1][1]},
+                                  {m.primaries[2][0], m.primaries[2][1]}, {m.white[0], m.white[1]},
+                                  m.max_mastering_nits, m.min_mastering_nits};
+        AHdrMetadata_cta861_3 cta{m.max_cll, m.max_fall};
+        // Android 13's NDK builds a fresh HdrMetadata in each setHdrMetadata_* call, so the second call replaces
+        // the first (measured: SF showed "hdr metadata types=2" with both set). Only one type can reach the
+        // layer: keep SMPTE 2086 (mastering luminance is what HWC tone-mapping uses); CTA-861.3 goes first.
+        ASurfaceTransaction_setHdrMetadata_cta861_3(txn, sc, &cta);
+        ASurfaceTransaction_setHdrMetadata_smpte2086(txn, sc, &st);
+        SWV_LOGI("HDR metadata set: mastering %.4f-%.0f nits, CLL %.0f FALL %.0f", m.min_mastering_nits,
+                 m.max_mastering_nits, m.max_cll, m.max_fall);
     }
     ASurfaceTransaction_setBuffer(txn, sc, ahb, fence);  // takes ownership of fence
     auto *c = new TxnCtx{this, id, last_submitted};
@@ -445,6 +480,41 @@ void swv_session::maybe_create_hint() {
     }
 }
 
+// MediaFormat KEY_HDR_STATIC_INFO: CTA-861.3 "Static Metadata Descriptor Type 1", 25 bytes little endian:
+// u8 0, then u16 R.x R.y G.x G.y B.x B.y W.x W.y (units 0.00002), max lum (1 cd/m2), min lum (0.0001 cd/m2),
+// MaxCLL, MaxFALL (1 cd/m2).
+static void hdr_static_info(const swv_hdr_meta &m, uint8_t out[25]) {
+    auto put = [&](int i, float v) {
+        long x = lroundf(v);
+        if (x < 0) x = 0;
+        if (x > 65535) x = 65535;
+        out[1 + 2 * i] = (uint8_t)(x & 0xff);
+        out[2 + 2 * i] = (uint8_t)(x >> 8);
+    };
+    out[0] = 0;
+    for (int c = 0; c < 3; c++) {
+        put(2 * c, m.primaries[c][0] / 0.00002f);
+        put(2 * c + 1, m.primaries[c][1] / 0.00002f);
+    }
+    put(6, m.white[0] / 0.00002f);
+    put(7, m.white[1] / 0.00002f);
+    put(8, m.max_mastering_nits);
+    put(9, m.min_mastering_nits / 0.0001f);
+    put(10, m.max_cll);
+    put(11, m.max_fall);
+}
+
+static swv_hdr_meta default_hdr_meta() {
+    swv_hdr_meta m{};
+    m.primaries[0][0] = 0.708f; m.primaries[0][1] = 0.292f;  // BT.2020
+    m.primaries[1][0] = 0.170f; m.primaries[1][1] = 0.797f;
+    m.primaries[2][0] = 0.131f; m.primaries[2][1] = 0.046f;
+    m.white[0] = 0.3127f; m.white[1] = 0.3290f;              // D65
+    m.max_mastering_nits = 420.f;                            // host tone-maps to the Odin panel
+    m.min_mastering_nits = 0.005f;
+    return m;
+}
+
 static bool has_key(const std::vector<std::string> &v, const char *k) {
     return std::find(v.begin(), v.end(), std::string(k)) != v.end();
 }
@@ -470,7 +540,12 @@ static bool configure_codec(swv_session *s, const std::vector<std::string> &decl
     }
     AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_STANDARD, c.hdr ? 6 : 1);   // BT2020 : BT709
     AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_TRANSFER, c.hdr ? 6 : 3);   // ST2084 : SDR_VIDEO
-    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_RANGE, 2);                  // limited
+    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_RANGE, c.full_range ? 1 : 2);  // full : limited
+    if (c.hdr) {
+        uint8_t info[25];
+        hdr_static_info(s->hdr_meta, info);
+        AMediaFormat_setBuffer(f, AMEDIAFORMAT_KEY_HDR_STATIC_INFO, info, sizeof info);  // never null
+    }
     s->fence_keys_sent = false;
     if (vendor) {
         struct { const char *k; bool fence; } keys[] = {
@@ -502,6 +577,8 @@ extern "C" swv_session *swv_create(const swv_config *cfg) {
     auto *s = new swv_session();
     s->cfg = *cfg;
     if (s->cfg.fps <= 0) s->cfg.fps = 120;
+    s->hdr_meta = cfg->hdr_meta ? *cfg->hdr_meta : default_hdr_meta();
+    s->cfg.hdr_meta = nullptr;
     s->recs = std::vector<FrameRec>(cfg->telemetry_frames > 0 ? cfg->telemetry_frames : 65536);
     s->window = cfg->window;
     ANativeWindow_acquire(s->window);
@@ -521,6 +598,7 @@ extern "C" swv_session *swv_create(const swv_config *cfg) {
         if (!s->sc) { SWV_LOGE("ASurfaceControl_createFromWindow failed"); swv_destroy(s); return nullptr; }
         out_window = s->reader_window;
     } else {
+        ANativeWindow_setBuffersDataSpace(s->window, cfg->hdr ? ADATASPACE_BT2020_PQ : ADATASPACE_BT709);
         ANativeWindow_setFrameRateWithChangeStrategy(s->window, (float)s->cfg.fps,
                                                      ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
                                                      ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS);
@@ -651,6 +729,41 @@ extern "C" int swv_set_marker(swv_session *s, int x, int y, int cell_px, int cel
     return 0;
 }
 
+extern "C" int swv_set_hdr_metadata(swv_session *s, const swv_hdr_meta *m) {
+    if (!s || !m) return -1;
+    {
+        std::lock_guard<std::mutex> l(s->hdr_mu);
+        s->hdr_meta = *m;
+    }
+    s->hdr_dirty = true;
+    if (s->codec && s->cfg.hdr) {
+        uint8_t info[25];
+        hdr_static_info(*m, info);
+        AMediaFormat *f = AMediaFormat_new();
+        AMediaFormat_setBuffer(f, AMEDIAFORMAT_KEY_HDR_STATIC_INFO, info, sizeof info);
+        AMediaCodec_setParameters(s->codec, f);
+        AMediaFormat_delete(f);
+    }
+    return 0;
+}
+
+extern "C" int swv_set_probe(swv_session *s, const swv_probe_point *pts, int n, int every_n, swv_probe_fn fn,
+                             void *ctx) {
+    if (!s || s->cfg.present_mode != SWV_PRESENT_SURFACECONTROL) return -1;
+    delete s->probe.exchange(nullptr);
+    if (!fn || !pts || n <= 0) return 0;
+    s->probe_fn = fn;
+    s->probe_ctx = ctx;
+    s->probe_every = every_n < 1 ? 1 : every_n;
+    std::vector<std::pair<int, int>> v;
+    for (int i = 0; i < n && i < 32; i++) v.push_back({pts[i].x, pts[i].y});
+    float code_max = s->cfg.bit_depth >= 10 ? 1023.f : 255.f;
+    s->probe = new MarkerReader(
+        v, code_max, [s](uint32_t id, void *tok, int, int64_t) { s->marker_done(id, (AImage *)tok, -2); },
+        [s](uint32_t id, int n, const float *codes) { s->probe_fn(s->probe_ctx, id, n, codes); });
+    return 0;
+}
+
 extern "C" void swv_destroy(swv_session *s) {
     if (!s) return;
     s->stop = true;
@@ -671,6 +784,7 @@ extern "C" void swv_destroy(swv_session *s) {
         if (s->outstanding_cb.load() > 0) SWV_LOGW("destroy: %d callbacks still outstanding", s->outstanding_cb.load());
     }
     delete s->marker.exchange(nullptr);
+    delete s->probe.exchange(nullptr);
     {
         std::lock_guard<std::mutex> l(s->sc_mu);
         if (s->stash) { AImage_delete(s->stash); s->stash = nullptr; }
@@ -803,7 +917,7 @@ extern "C" int swv_get_vsync(swv_session *s, swv_vsync *o) {
     uint32_t last = s->last_id.load();
     std::vector<double> margins, periods;
     int64_t prev_latch = 0;
-    for (int i = 0; i < 64 && (int)margins.size() < 16; i++) {
+    for (int i = 0; i < 96 && (int)margins.size() < 32; i++) {
         FrameRec *r = s->rec_if(last - (uint32_t)i);
         if (!r) continue;
         int64_t l = r->latch.load(), tx = r->decoded.load();
@@ -816,7 +930,11 @@ extern "C" int swv_get_vsync(swv_session *s, swv_vsync *o) {
     }
     if (margins.empty()) return 0;
     o->samples = (int32_t)margins.size();
-    o->margin_us = (int32_t)(pct(margins, .5) / 1000.0);
+    {
+        std::vector<double> recent(margins.begin(), margins.begin() + std::min<size_t>(16, margins.size()));
+        o->margin_us = (int32_t)(pct(recent, .5) / 1000.0);
+    }
+    o->margin_low_us = (int32_t)(pct(margins, .1) / 1000.0);
     // consecutive latches are 1 (or more) periods apart: take the median of the 1-period ones
     double nominal = 1e9 / std::max(1, s->cfg.fps);
     std::vector<double> one;
