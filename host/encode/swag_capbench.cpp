@@ -54,7 +54,7 @@ void usage() {
             "  [--bitrate KBPS] [--preset 1..7] [--split MODE] [--slices N] [--subframe] [--noise X] [--fps N]\n"
             "  [--poll-hz HZ] [--connector NAME] [--ref optimistic|acked] [--out FILE] [--csv FILE]\n"
             "  [--loss FIRST:COUNT[:EVERY]] [--lossy-out FILE] [--aq] [--vbv FRAMES] [--size WxH] [--color auto|sdr|hdr] [--cursor]\n"
-            "  [--display MAX[:AVG[:MIN[:SDRWHITE]]]] [--display-at FRAME] [--display-live-at FRAME] [--color-at FRAME:MODE] [--content-max NITS] [--no-tonemap]\n"
+            "  [--display MAX[:AVG[:MIN[:SDRWHITE]]]] [--display-at FRAME] [--display-live-at FRAME] [--color-at FRAME:MODE] [--phase-at FRAME:US] [--content-max NITS] [--no-tonemap]\n"
             "  [--pattern-hdr] [--sdr-white NITS] [--sdr-knee K]   (PQ pattern into an SDR stream: HDR->SDR test)\n");
 }
 }  // namespace
@@ -68,7 +68,10 @@ int main(int argc, char** argv) {
     uint64_t loss_first = 0, loss_count = 0, loss_every = 0;
     uint64_t display_at = 0;
     bool display_live = false;
-    uint64_t color_at = 0;  // --color-at FRAME:auto|sdr|hdr -> set_color() mid-stream
+    uint64_t color_at = 0;
+    uint64_t phase_at = 0;  // --phase-at FRAME:US -> shift_phase() (test pattern frame clock)
+    int64_t phase_us = 0;
+    std::vector<int64_t> detect_t;  // per frame, for the --phase-at report  // --color-at FRAME:auto|sdr|hdr -> set_color() mid-stream
     swag::ColorMode late_color = swag::ColorMode::Auto;  // send --display via set_display() after this many frames (mid-stream change)
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -114,6 +117,10 @@ int main(int argc, char** argv) {
             color_at = strtoull(v.c_str(), nullptr, 10);
             std::string m = v.substr(v.find(':') + 1);
             late_color = m == "hdr" ? swag::ColorMode::Hdr : m == "sdr" ? swag::ColorMode::Sdr : swag::ColorMode::Auto;
+        } else if (a == "--phase-at") {
+            std::string v = next();
+            phase_at = strtoull(v.c_str(), nullptr, 10);
+            phase_us = strtoll(v.substr(v.find(':') + 1).c_str(), nullptr, 10);
         } else if (a == "--display-at") display_at = strtoull(next(), nullptr, 10);
         else if (a == "--display-live-at") {  // FRAME: switch to --display via set_display_live (no IDR)
             display_at = strtoull(next(), nullptr, 10);
@@ -205,6 +212,9 @@ int main(int argc, char** argv) {
             else vpp->set_display(late_display);
         }
         if (color_at && s.frame_id == color_at) vpp->set_color(late_color);
+        detect_t.push_back(t.detect_ns);
+        if (phase_at && s.frame_id == phase_at)
+            printf("shift_phase(%+lld us) -> %s\n", (long long)phase_us, vpp->shift_phase(phase_us * 1000) ? "applied" : "refused");
     };
     if (!vp->start(cb, &err)) {
         fprintf(stderr, "start: %s\n", err.c_str());
@@ -246,6 +256,11 @@ int main(int argc, char** argv) {
     printf("  implicit-fence waits %llu, dma-buf imports %llu (cache hits %llu), frames with cursor/overlay %llu\n",
            (unsigned long long)st.implicit_fence_waits, (unsigned long long)st.import_misses,
            (unsigned long long)st.import_hits, (unsigned long long)st.overlay_frames);
+    if (phase_at && detect_t.size() > phase_at + 12) {
+        printf("  frame intervals around --phase-at %llu (ms):", (unsigned long long)phase_at);
+        for (size_t i = phase_at - 2; i < phase_at + 12; i++) printf(" %.3f", (detect_t[i] - detect_t[i - 1]) / 1e6);
+        printf("\n  phase shift applied %+.3f ms\n", st.phase_shift_ns / 1e6);
+    }
     printf("  CSC GPU time (last 2 s): p50 %.3f  p99 %.3f ms\n", st.csc_gpu_p50, st.csc_gpu_p99);
     pr("detect -> fds (acquire)", acq);
     pr("fds -> CSC done", csc);

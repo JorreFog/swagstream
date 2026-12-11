@@ -395,6 +395,19 @@ Tools: `swag-kmsprobe HDMI-A-1 2` (fb-change intervals on the plug primary plane
   - Turn off direct scanout (KWin env `KWIN_DRM_NO_DIRECT_SCANOUT=1`; needs a KWin restart = owner).
   - Report to NVIDIA/KDE.
 
+## 6e. VideoPipeline::shift_phase (phase alignment hook), 2026-12-11
+
+- `bool shift_phase(int64_t ns)`:
+  - Test pattern: adds to a pending shift. Each frame applies at most ±period/2 of it to the frame clock; the rest carries over, so no burst and no long gap. Returns true.
+  - KMS: no-op, returns false.
+- `VideoStats::phase_shift_ns` is the total applied. Test flag: `swag-capbench --phase-at FRAME:US`.
+- Results (pattern, 120 fps, frame intervals in ms around the shift):
+  - +3000 us: `8.317 8.342 11.347 8.320 8.329 ...`, applied +3.000 ms.
+  - -3000 us: `8.318 8.340 5.335 8.323 ...`, applied -3.000 ms.
+  - +20000 us: `8.339 8.324 12.501 12.503 12.501 12.543 11.639 8.335 ...` (5 frames at +period/2), applied +20.000 ms.
+  - KMS source: `shift_phase(+1000 us) -> refused`.
+- swagstreamd (main) builds against it. Its wrapper ignores the bool, so it counts KMS shifts as applied (host-session-net's file).
+
 ## 7. Not yet measured / next
 
 - Predictive polling around the vblank; FIFO-on-plug 30 fps check with a real game.

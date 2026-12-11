@@ -104,7 +104,8 @@ using SliceCallback = std::function<void(const EncodedSlice&)>;
 struct VideoStats {
     uint64_t frames_encoded = 0, frames_dropped = 0, keyframes = 0, recoveries = 0;
     uint64_t implicit_fence_waits = 0;
-    uint64_t overlay_frames = 0;  // frames with >= 1 cursor/overlay plane composited  // captured fb still had an unsignalled write fence (GPU waited on it)
+    uint64_t overlay_frames = 0;  // frames with >= 1 cursor/overlay plane composited
+    int64_t phase_shift_ns = 0;   // test pattern: total frame-clock shift applied by shift_phase()  // captured fb still had an unsignalled write fence (GPU waited on it)
     uint64_t import_misses = 0, import_hits = 0;
     double fps = 0;
     // per-stage ms over the last ~2 s: p50 / p99
@@ -140,6 +141,11 @@ public:
     // Same target change, but only the CSC tone-map parameters move: no encoder reconfigure, no IDR, SEI
     // mastering data unchanged (the client asked for this volume). For live brightness changes.
     virtual void set_display_live(const DisplayVolume& d) = 0;
+
+    // Phase alignment: move the frame timing by ns (positive = future frames come later). Test pattern: shifts its
+    // frame clock, applied at most half a frame period per frame (the rest carries over), so no burst or gap.
+    // KMS: no-op (frame timing follows the plug/game), returns false.
+    virtual bool shift_phase(int64_t ns) = 0;
 
     virtual VideoStats stats() const = 0;
 };

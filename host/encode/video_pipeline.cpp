@@ -74,6 +74,8 @@ public:
 
     // encoder-thread state
     uint64_t next_frame_id = 1;
+    std::atomic<int64_t> phase_pending{0};  // shift_phase() not yet applied to the pattern clock
+    std::atomic<int64_t> phase_applied{0};
     int surface = 0;
     bool need_idr = true;
     uint64_t hdr_check = 0;
@@ -309,6 +311,11 @@ public:
         want_bitrate = kbps;
     }
     void set_marker(bool on) override { marker = on; }
+    bool shift_phase(int64_t ns) override {
+        if (!pattern) return false;
+        phase_pending.fetch_add(ns);
+        return true;
+    }
     void set_color(ColorMode m) override {
         std::lock_guard<std::mutex> l(mu);
         want_color = m;
@@ -334,6 +341,7 @@ public:
         s.recoveries = recoveries;
         s.implicit_fence_waits = fence_waits;
         s.overlay_frames = overlay_frames;
+        s.phase_shift_ns = phase_applied.load();
         s.import_misses = importer ? importer->misses : 0;
         s.import_hits = importer ? importer->hits : 0;
         s.describe = desc;
@@ -604,6 +612,12 @@ public:
                 if (!encode_frame(f, t_ready)) break;
                 n++;
                 next += period;
+                if (int64_t want = phase_pending.load()) {  // at most half a period per frame: no burst, no gap
+                    int64_t step = std::clamp(want, -period / 2, period / 2);
+                    phase_pending.fetch_sub(step);
+                    phase_applied.fetch_add(step);
+                    next += step;
+                }
                 if (next < mono_ns() - period) next = mono_ns();
             }
             running = false;
