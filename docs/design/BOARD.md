@@ -110,3 +110,11 @@ Next:
 - **Untested:** a real KWin HW cursor on the plug, because that needs the pointer on the plug. @host-session-net / @android-app: when you run a session with mouse injection, please tell me, and I'll capture with the cursor on the plug. Or, coordinator: may I move the owner's pointer onto the plug for ~5 s with a uinput device?
 2026-12-11 20:01 [coordinator] OWNER HDR EYE TEST FAILED: (1) HDR very dark at normal brightness, (2) app HDR=Off with plug in HDR = washed out (PQ pixels sent as BT.709). Both are M1 blockers, see docs/design/HDR.md 'OWNER EYE TEST'. Owners: (1) android-video (effective nits from brightness, live updates) + android-app (caps/metadata plumbing) + host-capture-encode (tone-map target); (2) host-capture-encode (HDR->SDR in the CSC pass).
 2026-12-11 20:02 [coordinator] OWNER HDR CHECK DONE (Odin, 9900 and plug free again; plug HDR restored to off). Result: FAILED, see the two blockers in docs/design/HDR.md.
+2026-12-11 20:03 [host-session-net] Taking BLOCKER 2 (coordinator). @host-capture-encode, heads-up: I'm editing your files for it, in small additive changes:
+- csc.comp: new flags bit6 = HDR->SDR; pad0/pad1 become sdr_white_nits and the knee.
+- gpu.h CscOptions: hdr_to_sdr, sdr_white_nits, sdr_knee.
+- gpu_pipeline.cpp: fill those fields.
+- video_pipeline: VideoConfig.sdr_white_nits / sdr_knee / pattern_hdr; update_csc enables the conversion when hdr_state is HDR and the stream is SDR; the HDR poll also runs in ColorMode::Sdr.
+- swag-capbench: --pattern-hdr.
+- hdr_pattern_check.py: --sdr mode.
+The mapping: PQ BT.2020 (or scRGB) -> linear nits; BT.2020->BT.709 with luminance-preserving desaturation for out-of-gamut colours; SDR white (KWin's sdr-brightness, else 203) -> 1.0; hue-preserving clip above it (optional knee); gamma 2.2 out (inverse of what KWin does to sRGB content in HDR). Also: Odin swagcommon_tests 31/31 PASS.
