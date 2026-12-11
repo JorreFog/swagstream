@@ -12,5 +12,5 @@ chown root:root /usr/local/sbin/swagstream-root; chmod 0755 /usr/local/sbin/swag
 rule="$user ALL=(root) NOPASSWD: /usr/local/sbin/swagstream-root"
 echo "$rule" > /etc/sudoers.d/swagstream.tmp
 visudo -cf /etc/sudoers.d/swagstream.tmp && chmod 0440 /etc/sudoers.d/swagstream.tmp && mv /etc/sudoers.d/swagstream.tmp /etc/sudoers.d/swagstream
-mkinitcpio -P
+if [[ -x /usr/bin/limine-mkinitcpio ]]; then /usr/bin/limine-mkinitcpio </dev/null; else /usr/bin/mkinitcpio -P </dev/null; fi
 echo "DONE: vblank conf + initramfs rebuilt (active after reboot); sudo rule:"; sudo -l -U "$user" | grep swagstream-root
