@@ -54,6 +54,8 @@ public:
     SessionState state() const { return state_.load(); }
     int64_t ms_since_frame_change() const;
     bool dump_csv(const std::string& dir);
+    // Wi-Fi facts from Kotlin (1 Hz) for CLIENT_STATS
+    void set_link(int rssi_dbm, int link_mbps) { rssi_ = rssi_dbm; link_mbps_ = link_mbps; }
 
     // input entry points (PROTOCOL §8); default = local InputSender (offline), NetSession uses common/
     virtual void gamepad(uint8_t index, uint8_t pad_type, uint32_t buttons, int16_t lx, int16_t ly, int16_t rx,
@@ -78,6 +80,7 @@ protected:
     // called by the video path when the marker cell flips (frame_id, detect time, present time)
     void on_marker(uint32_t frame_id, bool marker_on, int64_t t_detect_us, int64_t t_present_us);
 
+    std::atomic<int> rssi_{0}, link_mbps_{0};
     std::atomic<SessionState> state_{SessionState::Connecting};
     std::atomic<int64_t> last_frame_change_us_{0};
     std::unique_ptr<InputSender> input_;

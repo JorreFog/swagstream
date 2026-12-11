@@ -50,6 +50,15 @@ object NativeBridge {
     /** contacts = [id, x, y, pressure] * n, x/y/pressure 0..65535 */
     @JvmStatic external fun sendTouch(session: Long, contacts: IntArray, count: Int, eventTimeNanos: Long)
 
+    @JvmStatic external fun sessionSetLink(session: Long, rssiDbm: Int, linkMbps: Int)
+
+    /** Set by the stream activity; called from the native session thread on host RUMBLE. */
+    @Volatile var rumbleSink: ((pad: Int, low: Int, high: Int, durationMs: Int) -> Unit)? = null
+
+    @JvmStatic fun onRumble(pad: Int, low: Int, high: Int, durationMs: Int) {
+        rumbleSink?.invoke(pad, low, high, durationMs)
+    }
+
     // ---- latency harness (03 §7.2) ----
     /** Inject a synthetic gamepad A toggle every [periodMs] (jittered) through the real input path; 0 stops. */
     @JvmStatic external fun harnessStart(session: Long, periodMs: Int, count: Int): Boolean

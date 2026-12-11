@@ -50,6 +50,9 @@ class GamepadMapper {
 
     fun all(): Collection<PadState> = pads.values
 
+    fun deviceForSlot(slot: Int): InputDevice? =
+        pads.entries.firstOrNull { it.value.index == slot }?.key?.let { InputDevice.getDevice(it) }
+
     private fun keyBit(code: Int): Int = when (code) {
         KeyEvent.KEYCODE_BUTTON_A -> Btn.A
         KeyEvent.KEYCODE_BUTTON_B -> Btn.B

@@ -19,6 +19,28 @@
 using namespace swag::android;
 
 namespace {
+JavaVM* g_vm = nullptr;
+jclass g_bridge = nullptr;
+jmethodID g_on_rumble = nullptr;
+}  // namespace
+
+namespace swag::android {
+// Host RUMBLE (latest wins) -> NativeBridge.onRumble on the calling (session) thread.
+void jni_rumble(int pad, int low, int high, int duration_ms) {
+    if (!g_vm || !g_on_rumble) return;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    if (g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+        attached = true;   // stays attached would be cheaper; detach to keep thread lifetimes simple
+    }
+    env->CallStaticVoidMethod(g_bridge, g_on_rumble, pad, low, high, duration_ms);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (attached) g_vm->DetachCurrentThread();
+}
+}  // namespace swag::android
+
+namespace {
 Session* S(jlong h) { return reinterpret_cast<Session*>(h); }
 
 std::string jstr(JNIEnv* env, jstring s) {
@@ -39,6 +61,15 @@ std::vector<uint8_t> jbytes(JNIEnv* env, jbyteArray a) {
 }  // namespace
 
 extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
+    g_vm = vm;
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK) {
+        if (jclass c = env->FindClass("com/swagstream/client/NativeBridge")) {
+            g_bridge = static_cast<jclass>(env->NewGlobalRef(c));
+            g_on_rumble = env->GetStaticMethodID(c, "onRumble", "(IIII)V");
+        }
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
 #ifdef SWAG_HAVE_VIDEO
     swv_global_init(vm);
 #else
@@ -140,6 +171,10 @@ JNIEXPORT void JNICALL FN(sessionState)(JNIEnv* env, jclass, jlong h, jlongArray
 
 JNIEXPORT jboolean JNICALL FN(sessionDumpCsv)(JNIEnv* env, jclass, jlong h, jstring dir) {
     return h && S(h)->dump_csv(jstr(env, dir));
+}
+
+JNIEXPORT void JNICALL FN(sessionSetLink)(JNIEnv*, jclass, jlong h, jint rssi, jint mbps) {
+    if (h) S(h)->set_link(rssi, mbps);
 }
 
 // ---------------- input ----------------

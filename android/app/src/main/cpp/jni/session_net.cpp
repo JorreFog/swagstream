@@ -35,6 +35,8 @@ std::unique_ptr<Session> make_protocol_session(const ConnectParams&, std::string
 
 namespace swag::android {
 
+void jni_rumble(int pad, int low, int high, int duration_ms);   // swag_jni.cpp
+
 namespace {
 
 int64_t now_us() { return mono_ns() / 1000; }
@@ -75,6 +77,7 @@ public:
         };
         cb.on_state = [this](ClientSession::State s, const std::string& msg) { on_cs_state(s, msg); };
         cb.client_stats = [this] { return client_stats(); };
+        cb.on_rumble = [](const Rumble& r) { jni_rumble(r.pad_index, r.low, r.high, r.duration_ms); };
         cs_ = std::make_unique<ClientSession>(std::move(o), std::move(cb));
         run_thr_ = std::thread([this] {
             errno = 0;
@@ -344,6 +347,8 @@ private:
 
     ClientStats client_stats() {
         ClientStats cs;
+        cs.rssi_dbm = int16_t(rssi_.load());
+        cs.link_mbps = uint16_t(link_mbps_.load());
         if (cs_) cs.frames_rx = uint32_t(cs_->video_stats().frames_valid);
 #ifdef SWAG_HAVE_VIDEO
         {

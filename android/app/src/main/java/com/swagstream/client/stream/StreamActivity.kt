@@ -111,6 +111,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         surfaceView.setOnCapturedPointerListener { _, ev -> localInput(); touch.onCapturedPointer(ev) }
         surfaceView.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> touch.setViewSize(v.width, v.height) }
 
+        NativeBridge.rumbleSink = { pad, low, high, ms -> rumble(pad, low, high, ms) }
         connect()
         ui.post(tick)
     }
@@ -212,6 +213,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        NativeBridge.rumbleSink = null
         ui.removeCallbacksAndMessages(null)
         connectThread?.join(100)
         val s = session
@@ -240,6 +242,25 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private fun releaseWifiLocks() {
         wifiLL?.takeIf { it.isHeld }?.release(); wifiHP?.takeIf { it.isHeld }?.release()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wifiInfo(): Pair<Int, Int>? {
+        val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val ci = wm.connectionInfo ?: return null
+        return ci.rssi to ci.linkSpeed
+    }
+
+    /** Host RUMBLE -> the vibrator of the pad in that slot (built-in pad: the device vibrator). Latest wins. */
+    private fun rumble(pad: Int, low: Int, high: Int, durationMs: Int) {
+        val amp = (maxOf(low, high) / 257).coerceIn(0, 255)
+        val dev = pads.deviceForSlot(pad)
+        val vm = dev?.vibratorManager
+        val vib = if (vm != null && vm.vibratorIds.isNotEmpty()) vm.defaultVibrator
+            else getSystemService(android.os.VibratorManager::class.java)?.defaultVibrator
+        vib ?: return
+        if (amp == 0 || durationMs == 0) { vib.cancel(); return }
+        vib.vibrate(android.os.VibrationEffect.createOneShot(durationMs.toLong().coerceAtLeast(1), amp.coerceAtLeast(1)))
     }
 
     // ---------------- OLED / idle handling ----------------
@@ -291,6 +312,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             // keep the screen on only while streaming and not long-idle; after dim + 10 min the system may sleep
             setKeepOn(streaming && idleInput < dimAfter + 10 * 60_000L)
 
+            if (s != 0L) wifiInfo()?.let { (rssi, mbps) -> NativeBridge.sessionSetLink(s, rssi, mbps) }
             if (statsView.visibility == View.VISIBLE && s != 0L) {
                 statsView.text = NativeBridge.sessionStatsLine(s)
                 if (now - lastShift > 60_000) {   // pixel-shift the overlay (OLED rule)
