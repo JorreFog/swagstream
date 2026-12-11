@@ -60,6 +60,7 @@ public:
     // Wi-Fi facts from Kotlin (1 Hz) for CLIENT_STATS
     virtual bool hdr_active() const { return false; }
     virtual void request_hdr(bool) {}
+    virtual void set_display_volume(int /*max_nits*/, int /*avg_nits*/, int /*min_millinits*/) {}
     void set_link(int rssi_dbm, int link_mbps) { rssi_ = rssi_dbm; link_mbps_ = link_mbps; }
 
     // input entry points (PROTOCOL §8); default = local InputSender (offline), NetSession uses common/

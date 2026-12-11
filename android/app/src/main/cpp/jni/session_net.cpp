@@ -83,6 +83,7 @@ public:
         cb.client_stats = [this] { return client_stats(); };
         cb.on_hdr_metadata = [this](const HdrMetadataMsg& m) { on_hdr_metadata(m); };
         cb.on_rumble = [](const Rumble& r) { jni_rumble(r.pad_index, r.low, r.high, r.duration_ms); };
+        caps_ = o.caps;
         cs_ = std::make_unique<ClientSession>(std::move(o), std::move(cb));
         run_thr_ = std::thread([this] {
             errno = 0;
@@ -141,6 +142,24 @@ public:
     }
 
     bool hdr_active() const override { return hdr_active_.load(); }
+
+    // HDR blocker 1 (HDR.md 'OWNER EYE TEST'): the display volume the user actually sees changes with the brightness
+    // slider. Re-send CLIENT_CAPS with the new values; the host re-tone-maps (set_display) without a restart.
+    void set_display_volume(int max_nits, int avg_nits, int min_millinits) override {
+        if (!cs_) return;
+        ClientCaps c;
+        {
+            std::lock_guard lk(caps_mu_);
+            if (caps_.panel_max_nits == max_nits && caps_.panel_max_avg_nits == avg_nits &&
+                caps_.panel_min_millinits == min_millinits) return;
+            caps_.panel_max_nits = uint16_t(std::clamp(max_nits, 0, 65535));
+            caps_.panel_max_avg_nits = uint16_t(std::clamp(avg_nits, 0, 65535));
+            caps_.panel_min_millinits = uint16_t(std::clamp(min_millinits, 0, 65535));
+            c = caps_;
+        }
+        LOGI("CLIENT_CAPS update: display volume %d/%d/%.3f nits", max_nits, avg_nits, min_millinits / 1000.0);
+        cs_->update_caps(c);
+    }
 
     // HDR.md test 6: REQUEST_CONFIG with only the colour fields set (0 = no preference everywhere else)
     void request_hdr(bool on) override {
@@ -453,6 +472,8 @@ private:
 
     ConnectParams p_;
     std::unique_ptr<ClientSession> cs_;
+    std::mutex caps_mu_;
+    ClientCaps caps_;
     std::thread run_thr_;
     std::mutex cmu_;
     std::condition_variable ccv_;

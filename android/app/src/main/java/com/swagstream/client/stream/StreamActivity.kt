@@ -112,6 +112,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         surfaceView.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> touch.setViewSize(v.width, v.height) }
 
         NativeBridge.rumbleSink = { pad, low, high, ms -> rumble(pad, low, high, ms) }
+        brightnessWatcher = DisplayVolume.Watcher(this, ui) { b ->
+            val s = session
+            if (s != 0L) DisplayVolume.effective(display, b).let { v ->
+                NativeBridge.sessionSetDisplayVolume(s, v.maxNits, v.avgNits, v.minMilliNits)
+            }
+        }.also { it.start() }
         connect()
         ui.post(tick)
     }
@@ -164,6 +170,8 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         // PROTOCOL caps.hdr: bit0 HDR10 PQ, bit1 HLG (only what the panel can show; ON forces PQ)
         val hdrBits = if (!wantHdr) 0 else (if (panelHdr10 || settings.hdrMode == com.swagstream.client.data.HdrMode.ON) 1 else 0) or (if (panelHlg) 2 else 0)
         Log.i(TAG, "display HDR types=${types.joinToString()} max=${hdrCaps?.desiredMaxLuminance} avg=${hdrCaps?.desiredMaxAverageLuminance} min=${hdrCaps?.desiredMinLuminance} mode=${settings.hdrMode} -> caps.hdr=$hdrBits")
+        DisplayVolume.linearTest = intent.getBooleanExtra("volume_test", false)
+        val vol0 = DisplayVolume.effective(display, DisplayVolume.brightness(this))
         val caps = intArrayOf(
             maxOf(m.width(), m.height()), minOf(m.width(), m.height()),
             ((display?.refreshRate ?: 120f) * 1000f).toInt(),
@@ -171,10 +179,10 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             if (settings.codec.name == "AV1") 2 else 1, if (settings.tenBit || hdrBits != 0) 10 else 8,
             settings.bitrateKbps,
             hdrBits,
-            (hdrCaps?.desiredMaxLuminance ?: 0f).toInt(),
-            ((hdrCaps?.desiredMinLuminance ?: 0f) * 1000f).toInt(),
+            vol0.maxNits,
+            vol0.minMilliNits,
             if (settings.audio) 2 else 0,
-            (hdrCaps?.desiredMaxAverageLuminance ?: 0f).toInt(),
+            vol0.avgNits,
             settings.hdrMode.ordinal,            // HdrPref: 0 Auto, 1 On, 2 Off
             *panelPrimaries(),                   // R,G,B,W x/y in 0.00002 units, 0 = unknown
         )
@@ -247,7 +255,10 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (!isChangingConfigurations) finish()
     }
 
+    private var brightnessWatcher: DisplayVolume.Watcher? = null
+
     override fun onDestroy() {
+        brightnessWatcher?.stop()
         NativeBridge.rumbleSink = null
         ui.removeCallbacksAndMessages(null)
         connectThread?.join(100)

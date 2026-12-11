@@ -181,6 +181,10 @@ JNIEXPORT void JNICALL FN(sessionRequestHdr)(JNIEnv*, jclass, jlong h, jboolean 
     if (h) S(h)->request_hdr(hdr);
 }
 
+JNIEXPORT void JNICALL FN(sessionSetDisplayVolume)(JNIEnv*, jclass, jlong h, jint mx, jint avg, jint mn_milli) {
+    if (h) S(h)->set_display_volume(mx, avg, mn_milli);
+}
+
 JNIEXPORT void JNICALL FN(sessionSetLink)(JNIEnv*, jclass, jlong h, jint rssi, jint mbps) {
     if (h) S(h)->set_link(rssi, mbps);
 }
