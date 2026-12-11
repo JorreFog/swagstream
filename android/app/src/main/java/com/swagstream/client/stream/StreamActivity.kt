@@ -153,6 +153,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         val types = hdrCaps?.supportedHdrTypes ?: intArrayOf()
         val panelHdr10 = android.view.Display.HdrCapabilities.HDR_TYPE_HDR10 in types
         val panelHlg = android.view.Display.HdrCapabilities.HDR_TYPE_HLG in types
+        // scripted runs: --es hdr auto|on|off overrides the saved setting for this session
+        intent.getStringExtra("hdr")?.let { x -> com.swagstream.client.data.HdrMode.entries.firstOrNull { it.name.equals(x, true) } }
+            ?.let { settings = settings.copy(hdrMode = it) }
         val wantHdr = when (settings.hdrMode) {
             com.swagstream.client.data.HdrMode.AUTO -> panelHdr10
             com.swagstream.client.data.HdrMode.ON -> true
@@ -188,7 +191,10 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             ui.post {
                 surface?.let { NativeBridge.sessionSetSurface(s, it) }
                 NativeBridge.sessionStart(s)
-                if (harnessPeriod > 0) NativeBridge.harnessStart(s, harnessPeriod, harnessCount)
+                if (harnessPeriod > 0) {
+                    NativeBridge.harnessStart(s, harnessPeriod, harnessCount)
+                    harnessEndAt = android.os.SystemClock.uptimeMillis() + harnessPeriod.toLong() * harnessCount + 1500
+                }
             }
         }, "swag-connect").apply { start() }
     }
@@ -215,12 +221,17 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private var csvDumped = false
+    private var harnessEndAt = Long.MAX_VALUE
 
     override fun onPause() {
         super.onPause()
         // dump harness CSVs while the video session still exists (the surface goes away right after onPause)
         val s = session
-        if (s != 0L && harnessPeriod > 0 && !csvDumped) { csvDumped = true; NativeBridge.harnessStop(s); dumpCsv(s) }
+        // (onPause also fires during start-up, e.g. keyguard dismissal: only dump a harness that actually ran)
+        if (s != 0L && harnessPeriod > 0 && !csvDumped && harnessEndAt != Long.MAX_VALUE &&
+            (isFinishing || android.os.SystemClock.uptimeMillis() > harnessEndAt - harnessPeriod.toLong() * harnessCount + 3000)) {
+            csvDumped = true; NativeBridge.harnessStop(s); dumpCsv(s)
+        }
         releaseWifiLocks()
         setKeepOn(false)
     }
@@ -329,6 +340,10 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             if (s != 0L) {
                 NativeBridge.sessionState(s, stateBuf)
                 state = stateBuf[0]; msSinceFrameChange = stateBuf[1]; hdrActive = stateBuf[2] != 0L
+                // harness finished: write the CSVs while the stream is still up (adb pull afterwards)
+                if (!csvDumped && SystemClock.uptimeMillis() > harnessEndAt) {
+                    csvDumped = true; NativeBridge.harnessStop(s); dumpCsv(s)
+                }
             }
             val now = SystemClock.uptimeMillis()
             val idleInput = now - lastLocalInput

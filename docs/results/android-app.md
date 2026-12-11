@@ -68,3 +68,30 @@ AV1, touch/keyboard against a host, external controllers, idle dimming timings, 
   `/sdcard/Android/data/com.swagstream.client.debug/files/latency/` (harness.csv, frames.csv, host_timing.csv) when
   the activity ends; `adb pull` them.
 - `android/tools/fakehost`: device-local protocol host (common/) for client tests without the PC.
+
+
+## First real run: swagstreamd -> Odin over Wi-Fi (2026-12-11 19:31, SDR, --source test)
+
+swagstreamd (main @ 7677b00) on the PC, `--source test`, HEVC Main10 1080p120 4 slices, CC on; Odin on 5 GHz Wi-Fi,
+manual host add (192.168.50.39; broadcast discovery did not reach the app, unicast did), PIN pairing OK.
+Latency harness 250 ms period, 183 samples (all detected). Another agent's GPU load test may have overlapped part of it.
+
+| Stage (p50 / p95 / p99 ms) | value |
+|---|---|
+| input inject -> marker detected (decoded frame read back) | 15.05 / 23.43 (max 115.4) |
+| **input inject -> present fence (photon)** | **28.83 / 35.94** (max 132.3) |
+| host capture -> encode end | 1.17 / 4.54 |
+| host capture -> last packet sent | 2.97 / 6.06 |
+| capture -> last packet received (host + Wi-Fi) | 4.14 / 7.71 / 9.71 |
+| last packet -> decoded | 2.57 / 3.21 / 3.43 |
+| decoded -> SF latch | 4.28 / 7.97 / 8.82 |
+| latch -> present fence | 9.87 / 10.00 / 10.06 |
+| capture -> present (glass) | 21.14 / 25.92 / 27.90 |
+
+Frames: 6949 received, 6471 shown, 478 not shown (SF dropped / superseded). inject->present = glass latency + input
+uplink + wait for the next 120 Hz capture (~4 ms avg) + host input apply. This run used the pre-fix common/ (FEC stuck at 30 %,
+fixed on main 19:34).
+
+HDR over Wi-Fi: NOT measured yet. One attempt with the latest main negotiated HDR10 correctly (host `colour HDR10`,
+client `video config: hdr 1 full_range 0 mastering 420.0-0.3230 nits CLL 420 FALL 210`), but the host failed in
+vkCreateDevice (GPU entered NV_ERR_RESET_REQUIRED at 19:35, unrelated to the client); PC reboot pending.
