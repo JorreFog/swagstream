@@ -95,7 +95,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         dimView = View(this).apply { setBackgroundColor(Color.BLACK); alpha = 0f; visibility = View.GONE }
         root.addView(dimView, FrameLayout.LayoutParams(-1, -1))
         statsView = TextView(this).apply {
-            setTextColor(0x66A0A8B4); textSize = 11f; setShadowLayer(0f, 0f, 0f, 0)
+            // dim grey on a translucent black pill: readable on bright frames, never bright itself (OLED rule)
+            setTextColor(0x99A0A8B4.toInt()); textSize = 11f
+            setBackgroundColor(0x99000000.toInt()); setPadding(12, 4, 12, 4)
             visibility = if (settings.stats) View.VISIBLE else View.GONE
         }
         root.addView(statsView, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(24, 16, 0, 0) })

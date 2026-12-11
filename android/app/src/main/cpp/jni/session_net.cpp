@@ -183,7 +183,7 @@ public:
         double mbps = last_mbps_;
         if (dt >= 0.9) { mbps = double(vs.bytes - rate_b_) * 8 / 1e6 / dt; rate_b_ = vs.bytes; rate_t_ = now; last_mbps_ = mbps; }
         char b[480];
-        int n = std::snprintf(b, sizeof b, "%s · rtt %.1f ms · %.0f Mb/s · lost fr %llu · fec %llu · nack-late %llu", vb,
+        int n = std::snprintf(b, sizeof b, "%s · rtt %.1f ms · %.0f Mb/s · lost fr %llu · fec %llu · late pkts %llu", vb,
                               cs_->rtt_us() / 1000.0, mbps, (unsigned long long)vs.frames_lost,
                               (unsigned long long)vs.frames_fec_recovered, (unsigned long long)vs.late_packets);
 #ifdef SWAG_HAVE_OPUS

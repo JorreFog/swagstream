@@ -16,8 +16,8 @@ namespace swag::android {
 
 namespace {
 constexpr size_t kRingFrames = 48000 / 4;   // 250 ms capacity
-constexpr int kTargetMs = 15;               // steady-state queue target (3 Opus frames)
-constexpr int kTrimAboveMs = 25;            // sustained above this -> drop one 5 ms frame
+constexpr int kTargetMs = 10;               // steady-state queue target (2 Opus frames + 2 bursts in Oboe)
+constexpr int kTrimAboveMs = 20;            // sustained above this -> drop one 5 ms frame
 constexpr int64_t kTrimHoldUs = 500'000;
 template <typename T> T rd(const uint8_t* p) { T v; std::memcpy(&v, p, sizeof v); return v; }
 }  // namespace

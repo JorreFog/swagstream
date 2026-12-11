@@ -72,27 +72,33 @@ fun PairScreen(model: AppModel) {
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Title("Pair with ${host.name}")
-        Label(model.pairStatus, color = Swag.TextDim)
-        Label(pin.padEnd(6, '·').chunked(1).joinToString(" "), size = 32, color = Swag.Accent)
-        val rows = listOf("123", "456", "789", "<0>")
-        rows.forEach { r ->
-            Row {
-                r.forEach { c ->
-                    FocusCard(onClick = {
-                        when (c) {
-                            '<' -> pin = pin.dropLast(1)
-                            '>' -> submit()
-                            else -> if (pin.length < 6) pin += c
+    // landscape: keypad on the left, title/status/PIN on the right (everything fits on 1080 px without scrolling)
+    Row(Modifier.fillMaxSize().padding(24.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val rows = listOf("123", "456", "789", "<0>")
+            rows.forEach { r ->
+                Row {
+                    r.forEach { c ->
+                        FocusCard(onClick = {
+                            when (c) {
+                                '<' -> pin = pin.dropLast(1)
+                                '>' -> submit()
+                                else -> if (pin.length < 6) pin += c
+                            }
+                        }) {
+                            Label(when (c) { '<' -> "Del"; '>' -> "OK"; else -> " $c " }, size = 20)
                         }
-                    }) {
-                        Label(when (c) { '<' -> "Del"; '>' -> "OK"; else -> " $c " }, size = 20)
+                        Spacer(Modifier.width(10.dp))
                     }
-                    Spacer(Modifier.width(10.dp))
                 }
             }
         }
-        FocusCard(onClick = { model.screen = Screen.HOSTS }) { Label("Cancel", color = Swag.TextDim) }
+        Spacer(Modifier.width(40.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Title("Pair with ${host.name}")
+            Label(model.pairStatus, color = Swag.TextDim)
+            Label(pin.padEnd(6, '·').chunked(1).joinToString(" "), size = 32, color = Swag.Accent)
+            FocusCard(onClick = { model.screen = Screen.HOSTS }) { Label("Cancel", color = Swag.TextDim) }
+        }
     }
 }
