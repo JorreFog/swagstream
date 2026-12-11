@@ -65,6 +65,7 @@ struct KwinMode {
 };
 struct KwinOutput {
     bool found = false, enabled = false;
+    int x = 0, y = 0;  // position in the desktop
     std::string current_mode;
     std::vector<KwinMode> modes;
 };
@@ -127,6 +128,11 @@ inline KwinOutput parse_kwin_output(const std::string& j, const std::string& con
             out.found = true;
             out.enabled = top.find("\"enabled\":true") != std::string::npos;
             out.current_mode = kwin_detail::str_after(top, "currentModeId");
+            if (size_t pp = full.find("\"pos\":{"); pp != std::string::npos) {
+                std::string po = full.substr(pp, full.find('}', pp) - pp + 1);
+                out.x = int(kwin_detail::num_after(po, "x"));
+                out.y = int(kwin_detail::num_after(po, "y"));
+            }
             size_t m = full.find("\"modes\":[");
             if (m != std::string::npos) {
                 size_t q = m + 9, end = full.size();

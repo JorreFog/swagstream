@@ -18,8 +18,9 @@ int main(int argc, char** argv) {
         size_t n;
         while ((n = fread(b, 1, sizeof b, stdin)) > 0) j.append(b, n);
         auto o = swag::host::parse_kwin_output(j, argv[2]);
-        std::printf("%s found %d enabled %d current %s modes %zu, 1920x1080@120 -> %s\n", argv[2], o.found, o.enabled,
-                    o.current_mode.c_str(), o.modes.size(), swag::host::pick_kwin_mode(o, 1920, 1080, 120).c_str());
+        std::printf("%s found %d enabled %d current %s modes %zu, 1920x1080@120 -> %s, pos %d,%d\n", argv[2], o.found,
+                    o.enabled, o.current_mode.c_str(), o.modes.size(), swag::host::pick_kwin_mode(o, 1920, 1080, 120).c_str(),
+                    o.x, o.y);
         return 0;
     }
     if (argc > 2) {  // live: test_kwin_json --live CONNECTOR (reads stdin)
@@ -62,6 +63,7 @@ int main(int argc, char** argv) {
                   swag::host::pick_kwin_mode(o, 1920, 1080, 119.9) == "59" &&
                   swag::host::pick_kwin_mode(o, 1920, 1080, 239.0) == "57" &&
                   swag::host::pick_kwin_mode(o, 1280, 720, 60.0).empty();
+        ok = ok && o.x == 6851 && o.y == 1372;
         auto d = swag::host::parse_kwin_output(j2, "DP-1");
         ok = ok && d.found && d.enabled && d.modes.size() == 1;
         std::printf("  output/mode parse %s (HDMI-A-1 enabled=%d cur=%s modes=%zu)\n", ok ? "ok" : "FAIL", o.enabled,

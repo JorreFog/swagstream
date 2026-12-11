@@ -357,6 +357,29 @@ Loss on a still screen (`--ref acked --loss 10:1`):
 - the lossy stream (frame 10 removed) decodes all 20 frames without errors.
 The repair is sent at the next idle wake-up (≤ 50 ms by construction; the delay itself was not measured).
 
+## Head-to-head tooling (plan: docs/design/COMPARISON.md)
+
+**`swag-marker`** (`host/tools/marker/swag_marker.cpp`, SDL3 + Vulkan):
+- Fullscreen MAILBOX app on the plug, picked from KWin's output position. It refuses to run if the compositor puts
+  the window anywhere else.
+- Renders paced to 1000 fps; reads every gamepad's BTN_SOUTH via evdev, with hot-plug.
+
+Verified on the plug (localhost, swagstreamd KMS + `swag-recv --pad-test`, which toggles A every 250 ms):
+- capture of the plug while the marker runs: 120.4 fps (the moving bar keeps every vblank new);
+- marker: swagstream's uinput pad found on hot-plug, 17 presses, evdev → vkQueuePresent p50 0.68 ms, p99 3.65 ms;
+- stream: the centre region of the decoded swag-recv output changes 33 times in 1056 frames (17 presses + 17 releases;
+  the first state is the start).
+- Bugs found and fixed while testing: on Wayland the window opened on another output (SDL window positions are
+  ignored; fixed with the fullscreen mode of the chosen display plus a check); `VK_ERROR_OUT_OF_DATE` when
+  fullscreen took effect (fixed by recreating the swapchain); one pad was opened 3× (inotify CREATE+ATTRIB; fixed by
+  dedupe).
+
+**`swag-inject`** (`host/tools/marker/swag_inject.c`, NDK; it isn't built by CMake: `clang
+--target=aarch64-linux-android29 -O2`):
+- On the Odin, the shell user (group `input`) writes `/dev/input/event7 "Xbox Wireless Controller"` (the built-in pad).
+- `getevent -t` shows the 2 injected presses; the kernel stamps are 0.01–0.22 ms before the logged `t_in`.
+- Side effect: the injection wakes a dozing screen (the screen was put back to sleep and the lock released).
+
 ## Not done / next
 
 - Real Wi-Fi run Odin ↔ swagstreamd (firewall is now open for 9900-9909/udp): CC + FEC + pacing on the real link.
