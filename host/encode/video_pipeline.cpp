@@ -109,7 +109,7 @@ public:
 
     // Test pattern: HDR layout + its metadata when ColorMode::Hdr (PQ, mastered 1000 nits BT.2020), else SDR.
     void pattern_color() {
-        bool on = cfg.color == ColorMode::Hdr && cfg.ten_bit;
+        bool on = (cfg.color == ColorMode::Hdr || cfg.pattern_hdr) && cfg.ten_bit;
         pattern->set_hdr(on);
         hdr_state = capture::HdrInfo{};
         if (!on) return;
@@ -213,6 +213,13 @@ public:
 
     void update_csc(const encode::ColorInfo& c) {
         csc_opt = gpu::CscOptions{};
+        if (!c.hdr && hdr_state.hdr && hdr_state.eotf == 2) {  // PQ pixels, SDR stream: convert, don't relabel
+            csc_opt.hdr_to_sdr = true;
+            csc_opt.sdr_white_nits = cfg.sdr_white_nits > 0 ? cfg.sdr_white_nits : 203.0f;
+            csc_opt.sdr_knee = cfg.sdr_knee;
+            csc_opt.src_max_nits = content_max(hdr_state);
+            return;
+        }
         if (c.hdr) {  // BT.2020 non-constant-luminance matrix; PQ passes through (FP16 scRGB -> PQ)
             csc_opt.kr = 0.2627f;
             csc_opt.kb = 0.0593f;
@@ -244,6 +251,12 @@ public:
         desc = "source=" + (kms ? "kms " + kms->describe() : std::string("test-pattern dma-buf")) + " | gpu=" +
                gpu->device_name + " queue=" + (gpu->async_compute ? "async-compute" : "compute") + "/" +
                gpu->queue_priority + " | enc=" + enc->describe() + " | " + enc->caps().describe();
+        if (csc_opt.hdr_to_sdr) {
+            char b[160];
+            snprintf(b, sizeof b, " | hdr->sdr: PQ BT.2020 -> BT.709 g2.2, SDR white %.0f nits, knee %.2f, content max %.0f",
+                     csc_opt.sdr_white_nits, csc_opt.sdr_knee, csc_opt.src_max_nits);
+            desc += b;
+        }
         if (csc_opt.hdr_pq) {
             char b[160];
             snprintf(b, sizeof b, " | hdr: content max %.0f nits, display %.0f/%.0f/%.4f nits, tone-map %s",
@@ -597,7 +610,7 @@ public:
                 continue;
             }
             credit -= 1.0;
-            if (++hdr_check % 60 == 0 && cfg.color == ColorMode::Auto) {
+            if (++hdr_check % 60 == 0 && cfg.color != ColorMode::Hdr) {  // Sdr too: HDR->SDR conversion on/off
                 capture::HdrInfo h = kms->hdr();
                 if (!(h == hdr_state)) {  // compositor switched SDR<->HDR or changed metadata: new encoder + IDR
                     hdr_state = h;

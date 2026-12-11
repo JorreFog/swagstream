@@ -18,14 +18,16 @@ layout(push_constant) uniform PC {
     uint flags;         // bit0: P010 (else NV12), bit1: linear input (sRGB OETF, or PQ if bit3), bit2: full range,
                         // bit3: HDR out: linear input is scRGB (BT.709 primaries, 1.0 = scrgb_nits) -> BT.2020 PQ,
                         // bit4: BT.2390 EETF tone-map of PQ input from [0, src_max] to [dst_min, dst_max],
-                        // bit5: output is PQ (overlays are converted from sRGB at 203 nits)
+                        // bit5: output is PQ (overlays are converted from sRGB at 203 nits),
+                        // bit6: HDR -> SDR: input is PQ BT.2020 (or scRGB if bit1) -> BT.709 gamma 2.2, sdr_white = 1.0
     float kr, kb;       // matrix: BT.709 = 0.2126, 0.0722; BT.2020nc = 0.2627, 0.0593
     float src_max_pq;   // PQ code of the content's max luminance (mastering max or 10000 nits)
     float dst_max_pq;   // PQ code of the client display's max luminance
     float dst_min_pq;   // PQ code of the client display's min luminance
     float scrgb_nits;   // nits of scRGB 1.0 (FP16 input)
     uint n_ovl;         // 0..2 overlays
-    uint pad0, pad1;
+    float sdr_white;    // bit6: nits that become SDR white (KWin's SDR reference luminance)
+    float sdr_knee;     // bit6: highlights above knee*sdr_white roll off to 1.0 at src_max (>= 1: hue-preserving clip)
     vec4 ovl_dst[2];    // x, y, w, h in source (crtc) pixels
     vec4 ovl_src[2];    // x, y, w, h normalized to the overlay texture
 } pc;
@@ -89,10 +91,45 @@ vec3 blend_overlays(vec3 c, vec2 sp) {
     return c;
 }
 
+// HDR -> SDR (bit6). KWin in HDR mode draws sRGB content as gamma 2.2 at its SDR reference luminance into BT.2020
+// PQ, so the inverse (PQ -> nits / sdr_white -> BT.709 -> gamma 2.2) gives SDR content back unchanged. Colours
+// outside BT.709 are desaturated towards their own luminance; light above SDR white is clipped keeping the hue
+// (or rolled off from sdr_knee when that is < 1).
+vec3 hdr_to_sdr(vec3 c) {
+    vec3 l;
+    if ((pc.flags & 2u) != 0u) {
+        l = max(c, vec3(0.0)) * (pc.scrgb_nits / pc.sdr_white);  // scRGB: already BT.709 primaries
+    } else {
+        const mat3 bt2020_to_709 = mat3(1.6605, -0.1246, -0.0182,   // column-major: columns = R,G,B inputs
+                                        -0.5876, 1.1329, -0.1006,
+                                        -0.0728, -0.0083, 1.1187);
+        l = bt2020_to_709 * (pq_to_lin(c) * (10000.0 / pc.sdr_white));
+    }
+    float y = dot(l, vec3(0.2126, 0.7152, 0.0722));
+    float mn = min(min(l.r, l.g), l.b);
+    if (mn < 0.0) l = y <= 0.0 ? vec3(0.0) : vec3(y) + (l - vec3(y)) * (y / (y - mn));
+    float m = max(max(l.r, l.g), l.b);
+    float k = pc.sdr_knee;
+    if (m > k) {
+        float mt = 1.0;
+        if (k < 1.0) {  // extended-Reinhard shoulder: k -> k, src_max -> 1, slope ~1 at k
+            float e = m - k, emax = max(pc.src_max_pq - k, 1e-3);  // src_max_pq holds src_max / sdr_white here
+            mt = k + (1.0 - k) * (e / (e + (1.0 - k))) * ((emax + (1.0 - k)) / emax);
+        }
+        l *= min(mt, 1.0) / m;
+    }
+    return pow(clamp(l, 0.0, 1.0), vec3(1.0 / 2.2));
+}
+
 vec3 fetch(ivec2 p) {
     p = clamp(p, ivec2(0), ivec2(pc.dst_size) - 1);
     vec2 uv = (vec2(p) + 0.5) / vec2(pc.dst_size);
     vec3 c = textureLod(src, uv, 0.0).rgb;
+    if ((pc.flags & 64u) != 0u) {
+        c = hdr_to_sdr(c);
+        if (pc.n_ovl > 0u) c = blend_overlays(c, (vec2(p) + 0.5) * pc.src_size / vec2(pc.dst_size));
+        return clamp(c, 0.0, 1.0);
+    }
     if ((pc.flags & 2u) != 0u) {
         if ((pc.flags & 8u) != 0u) {
             const mat3 bt709_to_2020 = mat3(0.6274, 0.0691, 0.0164,   // column-major: columns = R,G,B inputs

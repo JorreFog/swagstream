@@ -60,9 +60,15 @@ struct VideoConfig {
     DisplayVolume display;
     bool tone_map = true;
     float content_max_nits = 0;
+    // HDR source (KWin plug in HDR, or pattern_hdr) streamed as SDR: tone-map in the CSC pass with this many nits
+    // as SDR white (KWin's SDR reference luminance; 0 = 203). sdr_knee < 1 keeps highlight detail by rolling off
+    // from knee * white instead of clipping (SDR white then lands below 1.0).
+    float sdr_white_nits = 0;
+    float sdr_knee = 1.0f;
     // Test pattern only:
     float pattern_noise = 0.0f;            // 0..1 per-pixel noise amplitude (encoder load)
-    bool pattern_cursor = false;           // composite a synthetic 64x64 cursor plane (overlay path test)
+    bool pattern_cursor = false;
+    bool pattern_hdr = false;              // PQ layout whatever the stream colour (HDR -> SDR test); needs ten_bit           // composite a synthetic 64x64 cursor plane (overlay path test)
 };
 
 struct FrameTimes {

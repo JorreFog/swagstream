@@ -251,7 +251,8 @@ struct CscPush {
     uint32_t pitch, chroma_offset, flags;
     float kr, kb;
     float src_max_pq, dst_max_pq, dst_min_pq, scrgb_nits;
-    uint32_t n_ovl, pad0, pad1;
+    uint32_t n_ovl;
+    float sdr_white, sdr_knee;
     float ovl_dst[2][4];
     float ovl_src[2][4];
 };
@@ -485,6 +486,12 @@ bool CscPass::convert(ImportedImage& src, const CscOverlay* ovl, int n_ovl, int 
     }
     pc.scrgb_nits = opt.scrgb_nits;
     if (opt.hdr_pq) pc.flags |= 32u;
+    if (opt.hdr_to_sdr) {
+        pc.flags = (pc.flags & ~(8u | 16u | 32u)) | 64u;
+        pc.sdr_white = std::max(opt.sdr_white_nits, 1.0f);
+        pc.sdr_knee = opt.sdr_knee;
+        pc.src_max_pq = std::max(opt.src_max_nits, 1.0f) / pc.sdr_white;  // shader: highlight range in SDR-white units
+    }
     pc.n_ovl = uint32_t(n_ovl);
     for (int i = 0; i < n_ovl; i++) {
         const CscOverlay& o = ovl[i];

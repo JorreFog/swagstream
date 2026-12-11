@@ -217,6 +217,44 @@ Status by source:
 - ctest `cc_replay_wifi_sdr` requires a replayed target p50 of at least 80 Mbit/s. It fails on the old controller
   and passes on the new one (114.1).
 
+## HDR source -> SDR stream (owner eye test blocker 2)
+
+**What it does.** When KWin scans out PQ but the stream is SDR (client HDR off, or 8-bit), the CSC pass converts
+the pixels instead of relabelling them (csc.comp `hdr_to_sdr`, flags bit 6):
+- PQ → linear nits; SDR white (KWin's SDR reference luminance; 203 nits by default) → 1.0;
+- BT.2020 → BT.709, with luminance-preserving desaturation towards white for out-of-gamut colours;
+- highlights clipped keeping the hue; with `sdr_knee` < 1 they roll off instead;
+- gamma 2.2 out, the inverse of how KWin draws sRGB content in HDR.
+
+**Test.** `swag-capbench --pattern-hdr --color sdr` (PQ pattern into an SDR stream), checked with
+`hdr_pattern_check.py --sdr`, which mirrors the shader maths in Python. Knee 1.0:
+
+| patch | expected Y / Cb / Cr | got | |e| |
+|---|---|---|---|
+| grey 0.5 nits | 121.1 / 512 / 512 | 121.0 / 512 / 512 | 0.12 |
+| grey 100 | 698.9 | 700.0 | 1.06 |
+| grey 203 (SDR white) | 940.0 | 940.0 | 0.03 |
+| grey 420 / 1000 | 940.0 (clipped) | 940.0 | 0.03 |
+| BT.2020 red @203 | 267.8 / 533.7 / 948.6 | 268.0 / 534.0 / 948.9 | 0.33 |
+| BT.2020 green @203 | 702.1 / 422.5 / 97.6 | 702.0 / 422.0 / 98.0 | 0.47 |
+| BT.2020 blue @203 | 236.9 / 780.1 / 399.7 | 237.0 / 780.0 / 400.0 | 0.27 |
+
+Checks that pass:
+- BT.709 signalling with no HDR SEI.
+- The ramp is monotonic and never above 940.
+- Primaries land on the BT.709 gamut edge with the right channel dominant. Green becomes R'G'B'
+  0.00 / 0.96 / 0.54: the line to white leaves BT.709 through its green-blue edge.
+- With knee 0.75: 203 → Y 892 (expected 891.6), 420 → 929, 1000 → 940; ramp 200→889, 500→932, 950→940; PASS.
+
+Regressions, all PASS:
+- HDR pattern: worst 0.46 codes.
+- Tone-map to 420 nits: worst 0.59.
+- Cursor compositing: worst 2.4.
+- hdr_signalling.sh.
+- ctest: 4 of 4.
+
+Not yet verified on the real plug in HDR (KWin PQ scan-out).
+
 ## Not done / next
 
 - Real Wi-Fi run Odin ↔ swagstreamd (firewall is now open for 9900-9909/udp): CC + FEC + pacing on the real link.

@@ -54,7 +54,8 @@ void usage() {
             "  [--bitrate KBPS] [--preset 1..7] [--split MODE] [--slices N] [--subframe] [--noise X] [--fps N]\n"
             "  [--poll-hz HZ] [--connector NAME] [--ref optimistic|acked] [--out FILE] [--csv FILE]\n"
             "  [--loss FIRST:COUNT[:EVERY]] [--lossy-out FILE] [--aq] [--vbv FRAMES] [--size WxH] [--color auto|sdr|hdr] [--cursor]\n"
-            "  [--display MAX[:AVG[:MIN]]] [--display-at FRAME] [--color-at FRAME:MODE] [--content-max NITS] [--no-tonemap]\n");
+            "  [--display MAX[:AVG[:MIN]]] [--display-at FRAME] [--color-at FRAME:MODE] [--content-max NITS] [--no-tonemap]\n"
+            "  [--pattern-hdr] [--sdr-white NITS] [--sdr-knee K]   (PQ pattern into an SDR stream: HDR->SDR test)\n");
 }
 }  // namespace
 
@@ -84,6 +85,9 @@ int main(int argc, char** argv) {
             std::string c = next();
             cfg.codec = c == "av1" ? swag::VideoCodec::AV1 : c == "h264" ? swag::VideoCodec::H264 : swag::VideoCodec::HEVC;
         } else if (a == "--8bit") cfg.ten_bit = false;
+        else if (a == "--pattern-hdr") cfg.pattern_hdr = true;
+        else if (a == "--sdr-white") cfg.sdr_white_nits = std::stof(next());
+        else if (a == "--sdr-knee") cfg.sdr_knee = std::stof(next());
         else if (a == "--bitrate") cfg.bitrate_kbps = uint32_t(atoi(next()));
         else if (a == "--preset") cfg.preset = atoi(next());
         else if (a == "--split") cfg.split_mode = atoi(next());
