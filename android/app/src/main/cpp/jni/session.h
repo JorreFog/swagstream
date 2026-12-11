@@ -57,7 +57,7 @@ public:
 
     InputSender& input() { return *input_; }
 
-    bool harness_start(int period_ms, int count);
+    virtual bool harness_start(int period_ms, int count);
     void harness_stop();
 
 protected:

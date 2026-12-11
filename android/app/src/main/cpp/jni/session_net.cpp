@@ -208,6 +208,15 @@ public:
         return b;
     }
 
+    bool harness_start(int period_ms, int count) override {
+        harness_on_ = true;
+        {
+            std::lock_guard lk(video_mu_);
+            arm_marker_locked();
+        }
+        return Session::harness_start(period_ms, count);
+    }
+
 protected:
     void send_input_payload(const uint8_t* p, size_t n) override {
         if (keys_) seal_send(PacketType::Input, 0, p, n);
@@ -407,7 +416,20 @@ private:
             return static_cast<ClockSync*>(ctx)->to_host(c_ns / 1000) * 1000;
         }, &clock_);
         need_key_ = true;
+        arm_marker_locked();
         if (running_) send_reliable(MsgType::RequestIdr, std::vector<uint8_t>(4, 0));
+#endif
+    }
+
+    // Host test pattern marker: square x in [w-128, w), y in [0, 128) (host/gpu/shaders/pattern.comp).
+    void arm_marker_locked() {
+#ifdef SWAG_HAVE_VIDEO
+        if (!video_ || !harness_on_) return;
+        const int r = swv_set_marker(video_, cfg_.width - 96, 32, 64, 1,
+            [](void* ctx, uint32_t frame_id, uint32_t bits, int64_t t_dec_ns, int64_t t_pres_ns) {
+                static_cast<NetSession*>(ctx)->on_marker(frame_id, bits & 1, t_dec_ns / 1000, t_pres_ns / 1000);
+            }, this);
+        LOGI("marker detection armed: %d", r);
 #endif
     }
 
@@ -642,6 +664,7 @@ private:
 
     std::mutex video_mu_;
     bool need_key_ = true;
+    std::atomic<bool> harness_on_{false};
     bool decoder_dead_logged_ = false;
 #ifdef SWAG_HAVE_VIDEO
     swv_session* video_ = nullptr;
