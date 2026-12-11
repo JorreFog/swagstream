@@ -596,3 +596,45 @@ Repos (cloned 2026-12-11, shallow; treated as data):
   Nova video settings https://github.com/papi-ux/nova/blob/main/docs/android-video-settings.md ;
   DELOS https://github.com/DELOS-STREAM/DELOS-android ; chiaki-ng https://github.com/streetpea/chiaki-ng ;
   moonlight-qt releases https://github.com/moonlight-stream/moonlight-qt/releases .
+
+---
+
+## 11. Addendum: second web/source pass (decoder and display internals)
+
+- **Low-latency mode = single-stage decode.** In the SM8550 kernel driver, `msm_vidc_decide_work_mode_iris3()`
+  picks `MSM_VIDC_STAGE_1` instead of the pipelined `STAGE_2` when `LOWLATENCY_MODE` is set (STAGE_2 overlaps the
+  entropy stage of frame N+1 with the pixel stage of frame N, about one stage of extra latency per frame)
+  [src: LineageOS `android_kernel_xiaomi_sm8550-modules`, `video-driver/driver/variant/iris3/src/msm_vidc_iris3.c`].
+  Enabling the output-buffer fence also **forces** `LOWLATENCY_MODE=1` (`msm_vidc_adjust_dec_lowlatency_mode`).
+- **Clocks:** decoder clock follows `max(frame_rate, operating_rate)` (max 960 fps on kalama); real-time sessions are
+  capped at the NOM clock, TURBO only for AV1 decode, 10-bit I-frames or non-real-time sessions
+  (`msm_vidc_power_iris3.c`). A high `KEY_OPERATING_RATE` therefore matters; AV1 may clock higher than HEVC.
+- **Fence caveats:** (1) with output fences, `dequeueOutputBuffer` can return *before* decode has finished, so
+  queue->dequeue "decode times" (including the sub-1 ms numbers of 8 Elite phones in Nightjar's table) are not true
+  decode times — measure to present instead. (2) Android 13 is the first release where
+  `CCodecBufferChannel::renderOutputBuffer` forwards the C2 fence as the acquire fence (Android 12 sent NO_FENCE).
+  (3) The fence keys caused white line glitches on HEVC on an 8 Elite tablet (https://github.com/RamazanKara/nightjar/issues/129):
+  send them only to c2.qti decoders that declare them (`getSupportedVendorParameters()`) and validate visually.
+- **latch_unsignaled detail:** the default `AutoSingleLayer` mode only latches an unsignaled buffer when the
+  transaction has exactly one layer and nothing else updates that frame; the Odin's `Always` setting is more
+  permissive. Either way: **one updating layer per frame** (no animated overlay views) keeps this path.
+- **Front buffer and rotation (important):** the Qualcomm HWC treats a layer as single-buffered only if it has
+  **no rotation or scaling** (`composer/hwc_display.cpp`, `hwc_layers.cpp`, lineage-20.0-caf-sm8550). The Odin's
+  panel is portrait-native, so a landscape stream needs a 90° rotation, which **disqualifies the auto-refresh /
+  front-buffer path**. Workaround for the 7.3 spike: render into a portrait 1080x1920 surface (rotate in the GPU
+  pass, or have the host encode pre-rotated frames) so the DPU does no rotation.
+- **Android loader:** Vulkan shared-present modes are implemented with `native_window_set_shared_buffer_mode` +
+  `set_auto_refresh` (AOSP `vulkan/libvulkan/swapchain.cpp`); androidx `GLFrontBufferedRenderer` uses
+  `USAGE_FRONT_BUFFER` on API 33 when supported. No measured latency gains for Qualcomm command-mode panels were found.
+- **ADPF:** the open-source QTI power HAL returns `EX_UNSUPPORTED_OPERATION` for `createHintSession` on Android 13
+  (lineage-20.0), but the Odin's AYN build reports `HAL Support: true` with active SystemUI sessions [device] — so
+  hint sessions should work on the Odin; keep a null-check fallback for other Android 13 devices.
+- **PyroWave on Adreno 740 (Galaxy XR, 3328x1472):** 4:2:0 decode 3.64 ms best / 5.08 ms mean, 4:4:4 6.23 / 8.19 ms,
+  YCbCr->RGBA 1.9-2.9 ms; decode cost depends on resolution, barely on bitrate; decoding into an
+  AHardwareBuffer-backed target did not work (https://github.com/JMS1717/Quest3-Pyrowave). Scaled to 1080p ≈ 1.5-2.2 ms
+  4:2:0 [inferred] — still not faster than the fenced hardware decoder.
+- **C2 buffering (Android 13 `CCodecBufferChannel`):** output slots = outputDelay + 4, rendering depth 3; these allow
+  buffers in flight but add no latency when one frame is fed and rendered at a time. `KEY_OUTPUT_REORDER_DEPTH` is not
+  wired up in Android 13.
+- **Audio reference:** Oboe guide cites ~20 ms round trip with MMAP vs ~62 ms without on a reference device; the Odin
+  has no MMAP output, so expect the non-MMAP class.
