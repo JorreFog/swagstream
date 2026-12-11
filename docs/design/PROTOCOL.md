@@ -374,7 +374,15 @@ limited range, 10-bit only. The client configures the decoder and output surface
   arrives (not when `STREAM_CONFIG` arrives), and acks the new config with `START`. No reconnect, no new session.
 - Equivalent shortcut: `REQUEST_CONFIG` with `transfer` = 16 (want HDR10 PQ) or 1 (want SDR) sets `hdr_pref` to
   on / off on the host side and triggers the same re-negotiation (`ClientSession::request_config`).
-- Metadata-only changes inside a config (e.g. MaxCLL from content analysis) use `HDR_METADATA`.
+- The **bitstream is the truth**: the host reads the colour of every key frame it encodes (VUI transfer + the
+  mastering/CLL SEI) and keeps the client's view in step. A colour-space change the host did not get asked for
+  (e.g. host `--hdr auto` follows the compositor and KWin switched the desktop SDR ↔ HDR) also produces a new
+  `STREAM_CONFIG` ahead of that IDR. `STREAM_CONFIG` values computed before the first frame are a best guess; if the
+  first IDR's SEI differs, `HDR_METADATA` (`from_frame` = that IDR) follows at once.
+- Metadata-only changes inside a config (tone-map target changed, content light level changed) use `HDR_METADATA`;
+  the client applies them from `from_frame` on without recreating the decoder.
+- Host colour modes (`swagstreamd --hdr`): `auto` = HDR when the client allows it **and** the captured desktop is
+  HDR (test pattern: HDR whenever allowed); `on` = HDR whenever the client allows it; `off` = SDR.
 
 
 ### 7.4 Congestion control (SFT-CC, Pudica-style; 03 §5.3)

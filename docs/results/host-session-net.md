@@ -1,0 +1,129 @@
+# host-session-net results (2026-12-11)
+
+Scope: `common/` (protocol, crypto, FEC, packetiser/reassembler, clock sync, SFT-CC, control channel, input,
+ClientSession), `swagstreamd` (host/net, host/session, host/input, host/audio, host/main), `swag-recv` (PC test
+client), `swag-netem` (user-space impairment proxy). Wire spec: docs/design/PROTOCOL.md.
+
+All numbers below come from commands run on the host PC (Ryzen 7 7800X3D, RTX 4080 SUPER, CachyOS), localhost
+unless stated. Nothing here was measured over Wi-Fi or on the Odin yet.
+
+## Build and tests
+
+```
+cmake -S . -B build -G Ninja -DSWAG_BUILD_TESTS=ON && cmake --build build && ctest --test-dir build
+  1/3 swagcommon_tests ... Passed   (29 unit tests incl. in-process loopback sim)
+  2/3 hevc_sei ........... Passed
+  3/3 e2e_loopback ....... Passed   (swagstreamd -> swag-netem 2 % bursty loss -> swag-recv, synthetic payload CRC-checked)
+```
+`common/` also builds for Android arm64 (NDK 28, android-33) with the swagcommon_tests binary. **Untested:** that
+binary has not run on the Odin yet; the device was locked by other agents when I tried.
+
+## common/ micro-benchmarks (swagcommon_tests, x86-64)
+
+| What | Result |
+|---|---|
+| AES-256-GCM seal, 1440 B | 0.32 µs (≈ 35.7 Gbit/s on one core) |
+| Packetise a 26 KB stripe (19 data + 2 parity) | 1.9 µs |
+| Reassemble with RS recovery of 2 shards | 3.4 µs |
+| Clock sync (simulated 50 ppm drift, jitter) | worst offset error 85 µs, drift estimate 47.8 ppm |
+| SFT-CC, 300 Mbit/s link sim | mean rate 127.7 Mbit/s, capacity estimate 297.5 Mbit/s, queue p95 0 µs |
+| SFT-CC after a drop to 100 Mbit/s | rate 45.5 Mbit/s |
+
+In-process loopback sim (Gilbert-Elliott loss, jitter, CC + FEC + RACK NACK):
+
+| Scenario | Frames shown | Corrupt | IDR | capture→complete p50 / p99 |
+|---|---|---|---|---|
+| clean | 360/361 | 0 | 1 | 3.83 / 3.89 ms |
+| 1 % random loss | 600/601 | 0 | 1 | 4.09 / 4.25 ms |
+| 2 % loss, bursts ≈ 6 | 590/601 (98.2 %) | 0 | 2 | 5.94 / 9.66 ms |
+
+## End to end over real sockets (swagstreamd → swag-recv, localhost)
+
+Pairing (CPace PIN) + handshake + config + stream work end to end; the client verifies every synthetic slice
+(CRC32 + id).
+
+| Run | Frames | Lost | capture→complete p50 / p95 / p99 |
+|---|---|---|---|
+| synthetic 1080p120, 4 slices, 150 Mbit/s, clean | 1201/1201 | 0 | 1.50 / 1.93 / 1.96 ms |
+| **real pipeline**: GPU test pattern → NVENC HEVC Main10 1080p120 P1, 4 slices, 60 Mbit/s | 935/935 | 0 | 1.12 / 1.28 / 1.49 ms (includes encode) |
+| synthetic via swag-netem 2 % loss, bursts 6, 1.5 ms delay, 0.5 ms jitter | 1796 shown | 3 | 3.71 / 7.12 / 9.93 ms (577 frames FEC-fixed + NACK) |
+| synthetic via swag-netem 1 % random loss, 1.5 ms delay | 1799/1799 | 0 | 3.29 / 3.70 / 3.84 ms (1212 FEC-fixed) |
+| synthetic via swag-netem 100 Mbit/s bottleneck, 20 ms queue | 1790 | 9 (all in the first second) | 6.12 / 7.03 / 7.84 ms; CC settled at 46 Mbit/s with capacity estimate 103 Mbit/s |
+
+The real-pipeline dump (`swag-recv --out`) decodes: `ffprobe` → hevc 1920x1080 yuv420p10le, 935 frames.
+
+**Pacing precision.** With no capacity estimate, pacing runs at the 1 Gbit/s default. A 156.6 KB frame should
+then take 1.35 ms on the wire; the measured host first→last send p50 is 1.394 ms (p99 1.83 ms) across 1000 frames.
+Batching uses GSO sends of ≤ 100 µs of link time.
+
+**Host net facts.**
+- UDP GSO works (probe ok).
+- SO_TXTIME is accepted, but the egress qdisc on enp14s0 is fq_codel, so the kernel does not pace (EDT and
+  SO_MAX_PACING_RATE need fq). Pacing is therefore done in user space.
+- DSCP is set per packet via the IP_TOS cmsg: video AF41, audio EF, control CS6.
+
+**Input and audio.**
+- `--pad-test` input creates "swagstream X-Box 360 pad 0" (045e:028e, event + js node) through /dev/uinput.
+  No sudo is needed, because the user ACL is on /dev/uinput.
+- PipeWire capture of the default sink monitor to Opus 5 ms frames: 1597 audio packets in 8 s (≈ 200/s as
+  expected), sent with RED-style redundancy.
+- With audio and input both on, latency was unchanged in 2 of 3 runs: p99 1.96 / 1.98 ms.
+- **Open:** one earlier run with both on had 21 frames with host send-spread stalls of 12-37 ms around t ≈ 5 s.
+  The host CSV shows the stall inside the send loop, with pacing at 1 Gbit/s, so it is not the CC. It did not
+  reproduce in 2 repeats. Suspect: scheduler preemption of the send thread under desktop load. RT priority would
+  need CAP_SYS_NICE (see host-capture-encode's NEEDS OWNER).
+
+## HDR10 (docs/design/HDR.md; my parts: protocol + session)
+
+**Protocol (PROTOCOL.md §7.3 / §7.3.1).**
+- CLIENT_CAPS gains `hdr_pref` (auto/on/off), `panel_max_avg_nits` and `panel_primaries`. The types bitmask and
+  max/min nits were already there.
+- STREAM_CONFIG gains `dynamic_range` and `tonemap_max/avg/min`, next to the existing H.273 colour codes, ST 2086
+  mastering block and MaxCLL/MaxFALL.
+- New HDR_METADATA message (0x09).
+- Mid-session switching works two ways: the client re-sends CLIENT_CAPS (`ClientSession::set_hdr_pref` /
+  `update_caps`), or sends REQUEST_CONFIG with transfer 16/1 (android-app's path). The host answers with a new
+  STREAM_CONFIG and an IDR. Frame ids keep counting; no reconnect.
+
+**Host.**
+- Negotiation is mapped onto host-capture-encode's `ColorMode`, and the client's panel goes in as
+  `DisplayVolume` for the BT.2390 tone map. A volume-only change calls `set_display()`.
+- Config and metadata are derived from each IDR the encoder emits: the slice hdr/transfer plus a parsed
+  mastering/CLL SEI (host/session/hevc_sei.cpp, tested on real NVENC bytes). So the client always gets what the
+  bitstream says, including KWin-driven SDR↔HDR switches in `--hdr auto`.
+
+**HDR test 1 (signalling, host): PASS.** Script: `host/tests/hdr_signalling.sh BUILD [OUT]`. Setup: real NVENC
+test pattern; swag-recv advertises the Odin panel (HDR10+HLG, 420/210/0.323 nits, P3); HDR is turned off at 3 s.
+```
+PASS protocol: config 1 is HDR10 (transfer 16)
+PASS vui: pix_fmt yuv420p10le
+PASS vui: color_primaries=bt2020
+PASS vui: color_transfer=smpte2084
+PASS vui: color_space=bt2020nc
+PASS sei: mastering display metadata      (BT.2020 primaries, 420 / 0.323 nits)
+PASS sei: content light level             (MaxCLL 420, MaxFALL 203)
+PASS toggle: config 2 decodes
+PASS toggle: config 2 is not PQ           (bt709 VUI)
+PASS toggle: config 2 has no mastering SEI
+TOTAL frames 665 (keyframes 2), lost 0 ... capture->complete p50 1.08 p95 1.21 p99 1.57 ms
+```
+The ffprobe checks were cross-checked on an x265 HDR10 reference file, which gives the same strings.
+STREAM_CONFIG 1 is a pre-encode guess (P3 mastering, MaxFALL 210). The first IDR's SEI then triggered
+HDR_METADATA from frame 1 (MaxFALL 203, BT.2020), and swag-recv logged it.
+
+**Toggle timing.**
+- Synthetic source: SDR↔HDR toggles at 2 s and 4 s, 0 frames lost, source restart 1.4-5.6 ms.
+- Real pipeline: the restart takes 219 ms (no video during it). That is acceptable for a settings toggle but
+  visible; a live `set_color()` on VideoPipeline would remove it (asked of host-capture-encode).
+
+## Not done / next
+
+- Real Wi-Fi run Odin ↔ swagstreamd (firewall is now open for 9900-9909/udp): CC + FEC + pacing on the real link.
+  This is the M1 number that matters.
+- swagcommon_tests on the Odin (aarch64 AES/NEON paths): built, not run.
+- DualSense via uhid (only the Xbox 360 pad is done); touch/mouse/keyboard devices exist but have not been
+  exercised from a real client.
+- Latency harness wiring: pad slot 15 A → `set_marker` is in place but has not been run with the Odin app.
+- The intermittent 30 ms send stall above.
+- Optional owner change: `tc qdisc replace dev enp14s0 root fq` would enable kernel pacing (SO_TXTIME/EDT). It
+  is not needed; user-space pacing measures within ~3 % of target.

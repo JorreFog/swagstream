@@ -44,6 +44,9 @@ private:
     void on_control(std::vector<ControlMsg>&& msgs, uint64_t now);
     void on_caps(const ClientCaps& c);
     StreamConfig choose_config(const ClientCaps& c) const;
+    int desired_color(const ClientCaps& c) const;
+    static void hdr_meta_from_caps(const ClientCaps& c, StreamConfig& s);
+    uint8_t sync_colour(const SourceSlice& s);
     SourceConfig source_config() const;
     bool start_video(std::string* err);
     void restart_video();
@@ -73,7 +76,10 @@ private:
     std::mutex ctrl_mu_;
     ControlChannel ctrl_;
     ClientCaps caps_;
+    std::mutex cfg_mu_;  // cfg_ + caps_ (written on the net thread, read on the source thread)
     StreamConfig cfg_;
+    int color_mode_ = 1;          // desired: 0 auto, 1 SDR, 2 HDR (swag::ColorMode)
+    uint8_t cur_config_id_ = 1;   // source thread only
     bool have_caps_ = false;
     std::atomic<bool> streaming_{false};
     std::atomic<bool> ended_{false};
@@ -84,7 +90,7 @@ private:
     std::unique_ptr<FrameSource> src_;
     std::mutex cc_mu_;
     SftCc cc_;
-    uint32_t applied_kbps_ = 0;
+    std::atomic<uint32_t> applied_kbps_{0};
     std::mutex vid_mu_;  // packetiser, repair buffer, in-flight frames
     VideoPacketizer pk_;
     struct InFlight {

@@ -1,4 +1,5 @@
 #include "session.h"
+#include "hevc_sei.h"
 
 #include <algorithm>
 #include <cinttypes>
@@ -183,6 +184,31 @@ void Session::on_control(std::vector<ControlMsg>&& raw, uint64_t now) {
     }
 }
 
+int Session::desired_color(const ClientCaps& c) const {
+    bool main10 = (c.codec_mask & codecbit::kHevcMain10) && o_.ten_bit;
+    bool allowed = o_.hdr != HdrMode::Off && (c.hdr & hdrbit::kHdr10) && c.hdr_pref != HdrPref::Off && main10 &&
+                   source_hdr_capable(int(o_.source));
+    if (!allowed) return 1;                                                    // SDR
+    if (o_.hdr == HdrMode::On || o_.source != SourceKind::Kms) return 2;       // HDR (test pattern / forced)
+    return 0;                                                                  // follow the compositor
+}
+
+// Tone-map target + the metadata that describes it (used when the stream carries no SEI, e.g. synthetic).
+void Session::hdr_meta_from_caps(const ClientCaps& c, StreamConfig& s) {
+    uint16_t peak = c.panel_max_nits ? c.panel_max_nits : 1000;
+    uint16_t avg = c.panel_max_avg_nits ? c.panel_max_avg_nits : peak;
+    s.tonemap_max_nits = c.panel_max_nits;
+    s.tonemap_avg_nits = c.panel_max_avg_nits;
+    s.tonemap_min_millinits = c.panel_min_millinits;
+    MasteringDisplay md;
+    md.prim = c.panel_primaries[0] ? c.panel_primaries : kPrimariesP3D65;
+    md.max_lum = uint32_t(peak) * 10000;
+    md.min_lum = uint32_t(c.panel_min_millinits) * 10;
+    s.mastering = md.pack();
+    s.max_cll = peak;
+    s.max_fall = avg;
+}
+
 StreamConfig Session::choose_config(const ClientCaps& c) const {
     StreamConfig s;
     s.config_id = cfg_.config_id;
@@ -206,29 +232,16 @@ StreamConfig Session::choose_config(const ClientCaps& c) const {
     s.audio_frame_samples = 240;
     s.features = c.features & (feat::kNack | feat::kFrameAckRef | feat::kSlicesInAu | feat::kAudioRedundancy |
                                feat::kTouch | feat::kPhaseAlign);
-    // HDR10 (docs/design/HDR.md): needs the client display + decoder, 10-bit, the user's setting and a source
-    // that can produce it. Otherwise SDR (BT.709 limited, 10-bit when Main10 is available).
-    bool hdr = o_.hdr != HdrMode::Off && (c.hdr & hdrbit::kHdr10) && c.hdr_pref != HdrPref::Off &&
-               s.bit_depth == 10 && source_hdr_capable(int(o_.source));
+    // HDR10 (docs/design/HDR.md). Expected colour only: the stream itself is the truth (on_slice turns the
+    // colour of every key frame into STREAM_CONFIG / HDR_METADATA), e.g. in auto mode KWin decides.
+    bool hdr = desired_color(c) == 2;
     s.full_range = 0;
     if (hdr) {
         s.dynamic_range = DynamicRange::Hdr10Pq;
         s.colour_primaries = 9;  // BT.2020
         s.transfer = 16;         // SMPTE ST 2084 (PQ)
         s.matrix = 9;            // BT.2020 non-constant luminance
-        uint16_t peak = c.panel_max_nits ? c.panel_max_nits : 1000;
-        uint16_t avg = c.panel_max_avg_nits ? c.panel_max_avg_nits : peak;
-        s.tonemap_max_nits = peak;
-        s.tonemap_avg_nits = avg;
-        s.tonemap_min_millinits = c.panel_min_millinits;
-        MasteringDisplay md;
-        bool have_prim = c.panel_primaries[0] != 0;
-        md.prim = have_prim ? c.panel_primaries : kPrimariesP3D65;
-        md.max_lum = uint32_t(peak) * 10000;
-        md.min_lum = uint32_t(c.panel_min_millinits) * 10;
-        s.mastering = md.pack();
-        s.max_cll = peak;  // content is tone-mapped to the panel peak
-        s.max_fall = avg;
+        hdr_meta_from_caps(c, s);
     } else {
         s.dynamic_range = DynamicRange::Sdr;
         s.colour_primaries = 1;
@@ -238,46 +251,119 @@ StreamConfig Session::choose_config(const ClientCaps& c) const {
     return s;
 }
 
-static bool video_shape_equal(const StreamConfig& a, const StreamConfig& b) {
-    return a.codec == b.codec && a.bit_depth == b.bit_depth && a.width == b.width && a.height == b.height &&
-           a.fps_mhz == b.fps_mhz && a.stripe_mode == b.stripe_mode && a.stripe_count == b.stripe_count &&
-           a.colour_primaries == b.colour_primaries && a.transfer == b.transfer && a.matrix == b.matrix &&
-           a.full_range == b.full_range && a.dynamic_range == b.dynamic_range && a.mastering == b.mastering &&
-           a.max_cll == b.max_cll && a.max_fall == b.max_fall && a.tonemap_max_nits == b.tonemap_max_nits &&
-           a.tonemap_avg_nits == b.tonemap_avg_nits && a.tonemap_min_millinits == b.tonemap_min_millinits;
-}
-
 void Session::on_caps(const ClientCaps& c) {
     bool first = !have_caps_;
-    caps_ = c;
+    int want_color = desired_color(c);
+    bool volume_changed = c.panel_max_nits != caps_.panel_max_nits || c.panel_max_avg_nits != caps_.panel_max_avg_nits ||
+                          c.panel_min_millinits != caps_.panel_min_millinits;
+    {
+        std::lock_guard<std::mutex> lk(cfg_mu_);
+        caps_ = c;
+    }
     have_caps_ = true;
+    std::fprintf(stderr,
+                 "swagstreamd: %s caps: display %ux%u @ %.3f Hz, codecs 0x%x, hdr types 0x%x pref %u panel %u/%u/%.3f "
+                 "nits, max %u kbit/s -> colour %s\n",
+                 client_name_.c_str(), c.display_w, c.display_h, c.refresh_mhz / 1000.0, c.codec_mask, c.hdr,
+                 unsigned(c.hdr_pref), c.panel_max_nits, c.panel_max_avg_nits, c.panel_min_millinits / 1000.0,
+                 c.max_bitrate_kbps, want_color == 2 ? "HDR10" : want_color == 1 ? "SDR" : "auto (follow KWin)");
+    if (!first) {
+        // Mid-session: only colour and display volume may change. The new STREAM_CONFIG (or HDR_METADATA) is
+        // sent from on_slice when the first key frame with the new colour comes out of the encoder.
+        if (want_color != color_mode_) {
+            color_mode_ = want_color;
+            if (streaming_) restart_video();
+        } else if (volume_changed && src_) {
+            src_->set_display(c.panel_max_nits, c.panel_max_avg_nits, c.panel_min_millinits / 1000.0f);
+        }
+        return;
+    }
+    color_mode_ = want_color;
     StreamConfig s = choose_config(c);
-    if (!first && video_shape_equal(s, cfg_)) return;  // nothing the stream depends on changed
-    uint8_t next_id = uint8_t(cfg_.config_id + 1);
-    s.config_id = first ? 1 : (next_id ? next_id : 1);
-    if (!first) s.bitrate_kbps = applied_kbps_ ? applied_kbps_ : s.bitrate_kbps;
-    cfg_ = s;
+    s.config_id = 1;
+    {
+        std::lock_guard<std::mutex> lk(cfg_mu_);
+        cfg_ = s;
+    }
     uint32_t fps = s.fps_mhz / 1000;
     {
         std::lock_guard<std::mutex> lk(cc_mu_);
         if (c.max_bitrate_kbps) cc_.set_max_kbps(std::min(c.max_bitrate_kbps, o_.max_kbps));
         cc_.set_fps(fps);
     }
-    if (first) {
+    {
         std::lock_guard<std::mutex> lk(vid_mu_);
         pk_.set_max_datagram(std::min<size_t>(c.max_datagram ? c.max_datagram : kDefaultMaxDatagram,
                                               kDefaultMaxDatagram));
     }
-    std::fprintf(stderr,
-                 "swagstreamd: %s caps: display %ux%u @ %.3f Hz, codecs 0x%x, hdr types 0x%x pref %u panel %u/%u/%.3f "
-                 "nits, max %u kbit/s -> config %u: %ux%u@%u %u-bit %s, %d slice(s), %u kbit/s\n",
-                 client_name_.c_str(), c.display_w, c.display_h, c.refresh_mhz / 1000.0, c.codec_mask, c.hdr,
-                 unsigned(c.hdr_pref), c.panel_max_nits, c.panel_max_avg_nits, c.panel_min_millinits / 1000.0,
-                 c.max_bitrate_kbps, s.config_id, s.width, s.height, fps, s.bit_depth,
-                 s.hdr() ? "HDR10 (BT.2020 PQ)" : "SDR (BT.709)", std::max(1, o_.slices), s.bitrate_kbps);
+    std::fprintf(stderr, "swagstreamd: config 1: %ux%u@%u %u-bit %s, %d slice(s), %u kbit/s\n", s.width, s.height, fps,
+                 s.bit_depth, s.hdr() ? "HDR10 (BT.2020 PQ)" : "SDR (BT.709)", std::max(1, o_.slices), s.bitrate_kbps);
     queue_ctrl(MsgType::StreamConfig, s.encode(), true);
-    // Mid-session change: new config, new encoder setup, IDR first. Frame ids keep counting (no reconnect).
-    if (!first && streaming_) restart_video();
+}
+
+// Called on the source thread for slice 0 of every key frame: make the client's config match the bitstream.
+uint8_t Session::sync_colour(const SourceSlice& s) {
+    StreamConfig n;
+    {
+        std::lock_guard<std::mutex> lk(cfg_mu_);
+        n = cfg_;
+    }
+    const bool hdr = s.hdr;
+    n.dynamic_range = !hdr ? DynamicRange::Sdr : s.transfer == 18 ? DynamicRange::Hlg : DynamicRange::Hdr10Pq;
+    n.colour_primaries = hdr ? 9 : 1;
+    n.transfer = hdr ? s.transfer : 1;
+    n.matrix = hdr ? 9 : 1;
+    HevcHdrSei sei;
+    bool have_sei = hdr && o_.source != SourceKind::Synthetic && parse_hevc_hdr_sei(s.data, s.size, sei);
+    if (hdr) {
+        ClientCaps c;
+        {
+            std::lock_guard<std::mutex> lk(cfg_mu_);
+            c = caps_;
+        }
+        hdr_meta_from_caps(c, n);
+        if (sei.has_mastering) n.mastering = sei.mastering;
+        if (sei.has_cll) n.max_cll = sei.max_cll, n.max_fall = sei.max_fall;
+        if (o_.source != SourceKind::Synthetic && !have_sei) n.mastering = {}, n.max_cll = n.max_fall = 0;
+    } else {
+        n.mastering = {};
+        n.max_cll = n.max_fall = 0;
+        n.tonemap_max_nits = n.tonemap_avg_nits = n.tonemap_min_millinits = 0;
+    }
+    std::lock_guard<std::mutex> lk(cfg_mu_);
+    bool colour_changed = n.dynamic_range != cfg_.dynamic_range || n.colour_primaries != cfg_.colour_primaries ||
+                          n.transfer != cfg_.transfer || n.matrix != cfg_.matrix;
+    bool meta_changed = n.mastering != cfg_.mastering || n.max_cll != cfg_.max_cll || n.max_fall != cfg_.max_fall ||
+                        n.tonemap_max_nits != cfg_.tonemap_max_nits;
+    if (colour_changed) {
+        uint8_t next_id = uint8_t(cfg_.config_id + 1);
+        n.config_id = next_id ? next_id : 1;
+        n.bitrate_kbps = applied_kbps_.load() ? applied_kbps_.load() : n.bitrate_kbps;
+        cfg_ = n;
+        queue_ctrl(MsgType::StreamConfig, n.encode(), true);
+        auto md = MasteringDisplay::unpack(n.mastering);
+        std::fprintf(stderr, "swagstreamd: config %u from frame %u: %s (transfer %u), mastering %.1f/%.4f nits, MaxCLL %u "
+                             "MaxFALL %u%s\n",
+                     n.config_id, s.frame_id, n.hdr() ? "HDR" : "SDR", n.transfer, md.max_lum / 1e4, md.min_lum / 1e4,
+                     n.max_cll, n.max_fall, hdr && !have_sei && o_.source != SourceKind::Synthetic ? " (no HDR SEI found!)" : "");
+    } else if (hdr && meta_changed) {
+        cfg_.mastering = n.mastering;
+        cfg_.max_cll = n.max_cll;
+        cfg_.max_fall = n.max_fall;
+        cfg_.tonemap_max_nits = n.tonemap_max_nits;
+        cfg_.tonemap_avg_nits = n.tonemap_avg_nits;
+        cfg_.tonemap_min_millinits = n.tonemap_min_millinits;
+        HdrMetadataMsg h;
+        h.config_id = cfg_.config_id;
+        h.from_frame = s.frame_id;
+        h.mastering = n.mastering;
+        h.max_cll = n.max_cll;
+        h.max_fall = n.max_fall;
+        queue_ctrl(MsgType::HdrMetadata, h.encode(), true);
+        std::fprintf(stderr, "swagstreamd: HDR metadata from frame %u: MaxCLL %u MaxFALL %u\n", s.frame_id, h.max_cll,
+                     h.max_fall);
+    }
+    return cfg_.config_id;
 }
 
 SourceConfig Session::source_config() const {
@@ -291,12 +377,11 @@ SourceConfig Session::source_config() const {
     sc.slices = std::max(1, o_.slices);
     sc.subframe = o_.subframe;
     sc.preset = o_.preset;
-    sc.bitrate_kbps = applied_kbps_ ? applied_kbps_ : cfg_.bitrate_kbps;
-    sc.hdr = cfg_.hdr();
-    sc.target_max_nits = cfg_.tonemap_max_nits;
-    sc.target_avg_nits = cfg_.tonemap_avg_nits;
-    sc.target_min_nits = float(cfg_.tonemap_min_millinits) / 1000.0f;
-    sc.target_primaries = caps_.panel_primaries;
+    sc.bitrate_kbps = applied_kbps_.load() ? applied_kbps_.load() : cfg_.bitrate_kbps;
+    sc.color = color_mode_;
+    sc.target_max_nits = caps_.panel_max_nits;
+    sc.target_avg_nits = caps_.panel_max_avg_nits;
+    sc.target_min_nits = float(caps_.panel_min_millinits) / 1000.0f;
     return sc;
 }
 
@@ -306,8 +391,6 @@ bool Session::start_video(std::string* err) {
         src_.reset();
         return false;
     }
-    if (cfg_.hdr() && !src_->hdr_supported())
-        std::fprintf(stderr, "swagstreamd: WARNING video source has no HDR support: stream is SDR despite the config\n");
     return true;
 }
 
@@ -327,8 +410,8 @@ void Session::restart_video() {
         end_reason_ = "video source failed: " + err;
         return;
     }
-    std::fprintf(stderr, "swagstreamd: config %u live (%s), source restarted in %.1f ms, frame ids continue at %u\n",
-                 cfg_.config_id, cfg_.hdr() ? "HDR10" : "SDR", double(now_us() - t0) / 1000.0, fid_base_);
+    std::fprintf(stderr, "swagstreamd: colour mode %d: source restarted in %.1f ms, frame ids continue at %u\n",
+                 color_mode_, double(now_us() - t0) / 1000.0, fid_base_);
 }
 
 void Session::start_stream() {
@@ -424,7 +507,8 @@ void Session::on_slice(const SourceSlice& src_slice) {
     m.frame_id = s.frame_id;
     m.stripe_id = s.index;
     m.stripe_count = s.count;
-    m.config_id = cfg_.config_id;
+    if (s.keyframe && s.index == 0) cur_config_id_ = sync_colour(s);
+    m.config_id = cur_config_id_;
     m.capture_ts = ts32(s.detect_us);
     m.ref_delta = s.ref_frame_id ? uint16_t(std::min<uint32_t>(s.frame_id - s.ref_frame_id, 65535)) : 0;
     m.vflags = (s.keyframe ? vflags::kKeyframe : 0) | (s.last ? vflags::kLastStripe : 0);
@@ -472,7 +556,7 @@ void Session::on_slice(const SourceSlice& src_slice) {
         ft.first_send = ts32(f.first_send);
         ft.last_send = ts32(f.last_send);
         ft.frame_bytes = f.bytes;
-        ft.target_bitrate_kbps = applied_kbps_;
+        ft.target_bitrate_kbps = applied_kbps_.load();
         f.timing = ft;
         send_control_now(MsgType::FrameTiming, ft.encode());
         if (csv_) {
@@ -484,7 +568,7 @@ void Session::on_slice(const SourceSlice& src_slice) {
             std::fprintf(csv_, "%u,%d,%u,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
                                ",%u,%.1f,%.3f\n",
                          s.frame_id, s.keyframe ? 1 : 0, m.ref_delta, f.bytes, s.detect_us, s.capture_done_us,
-                         s.encode_start_us, s.encode_done_us, f.first_send, f.last_send, applied_kbps_, pace, fec);
+                         s.encode_start_us, s.encode_done_us, f.first_send, f.last_send, applied_kbps_.load(), pace, fec);
         }
         while (inflight_.size() > 256) inflight_.erase(inflight_.begin());
     }

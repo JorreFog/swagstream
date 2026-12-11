@@ -17,6 +17,8 @@ struct SourceSlice {
     const uint8_t* data = nullptr;
     size_t size = 0;
     uint64_t detect_us = 0, capture_done_us = 0, encode_start_us = 0, encode_done_us = 0;  // CLOCK_MONOTONIC
+    bool hdr = false;      // what this frame is actually coded as
+    uint8_t transfer = 1;  // VUI transfer: 1 BT.709, 16 PQ, 18 HLG
 };
 
 struct SourceConfig {
@@ -28,10 +30,10 @@ struct SourceConfig {
     bool subframe = false;
     int preset = 1;
     uint32_t bitrate_kbps = 60000;
-    // HDR10: BT.2020 PQ Main10 + mastering/CLL SEI, tone-mapped on the host to the client's display volume.
-    bool hdr = false;
+    // Colour: 0 auto (follow the compositor's HDR state), 1 SDR, 2 HDR (matches swag::ColorMode). HDR is BT.2020
+    // PQ Main10 + mastering/CLL SEI, tone-mapped on the host to the client's display volume.
+    int color = 1;
     float target_max_nits = 0, target_avg_nits = 0, target_min_nits = 0;  // client panel (0 = unknown)
-    std::array<uint16_t, 8> target_primaries{};                            // R,G,B,W in 0.00002 (0 = unknown)
 };
 
 class FrameSource {
@@ -46,13 +48,13 @@ public:
     virtual void set_bitrate(uint32_t kbps) = 0;
     virtual void set_marker(bool on) = 0;
     virtual std::string describe() const = 0;
-    virtual bool hdr_supported() const { return false; }  // false: HDR request falls back to SDR 10-bit
+    virtual void set_display(float max_nits, float avg_nits, float min_nits) { (void)max_nits, (void)avg_nits, (void)min_nits; }
     virtual double encode_p50_ms() const { return 0; }
     virtual double encode_p99_ms() const { return 0; }
     virtual double capture_p50_ms() const { return 0; }
 };
 
-// True when this build's source of that kind can produce HDR10 (VideoPipeline has the HDR fields).
+// True when this build's source of that kind can produce HDR10.
 bool source_hdr_capable(int kind);
 std::unique_ptr<FrameSource> make_source(const SourceConfig& c, std::string* err);
 

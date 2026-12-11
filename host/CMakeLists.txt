@@ -21,6 +21,7 @@ add_library(swag_hostcore STATIC
     net/udp_linux.cpp
     session/store.cpp
     session/source.cpp
+    session/hevc_sei.cpp
     session/session.cpp
     session/server.cpp
     input/uinput.cpp
@@ -43,6 +44,9 @@ add_executable(swag-netem main/swag_netem.cpp)
 target_link_libraries(swag-netem PRIVATE swagcommon)
 
 if(SWAG_BUILD_TESTS)
+    add_executable(test_hevc_sei tests/test_hevc_sei.cpp)
+    target_link_libraries(test_hevc_sei PRIVATE swag_hostcore)
+    add_test(NAME hevc_sei COMMAND test_hevc_sei)
     add_test(NAME e2e_loopback COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e_loopback.sh
              $<TARGET_FILE:swagstreamd> $<TARGET_FILE:swag-recv> $<TARGET_FILE:swag-netem>)
 endif()
