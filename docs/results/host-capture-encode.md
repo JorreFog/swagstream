@@ -169,6 +169,44 @@ our CSC runs on the async-compute family at default priority (HIGH/REALTIME refu
 - Next lever: Vulkan global priority HIGH/REALTIME (needs CAP_SYS_NICE on the host binary) -> owner request.
   Every existing host has this cost too (all do GL/Vulkan CSC + CUDA NVENC at default priority).
 
+### 5.1 A/B with CAP_SYS_NICE (Vulkan global priority), 2026-12-11
+
+Setup:
+- `swag-capbench` was installed with `swagstream-root install-nice-binary` (cap_sys_nice=ep). Vulkan then grants REALTIME and HIGH.
+- Load: `swag-gpuburn` on the graphics queue. Pattern with 0.3 noise, HEVC P1, split 2, 3 s per run.
+- Values are p50/p99 in ms, two runs each. Knobs: `SWAG_VK_QUEUE=async|graphics`, `SWAG_VK_PRIORITY=default|high|realtime`.
+
+| load | queue / priority | fds->CSC done | encode | total |
+|---|---|---|---|---|
+| idle | async / default (today) | 0.048/0.246, 0.048/0.163 | 0.719/0.767 | 0.769/1.012, 0.768/0.919 |
+| idle | async / realtime | 0.207/0.244, 0.186/0.246 | 0.724/0.776 | 0.932/1.058, 0.912/0.985 |
+| idle | graphics / realtime | 0.210/0.265, 0.204/0.330 | 0.730/0.792 | 0.941/1.079, 0.936/1.237 |
+| 2.7 ms submits | async / default | 1.320/1.336, 1.320/1.572 | 1.918/1.983 | 2.425/3.306, 2.425/3.297 |
+| 2.7 ms submits | async / realtime | 1.067/1.685, 1.546/1.663 | 1.932/2.247 | 2.761/3.870, 2.877/3.602 |
+| 2.7 ms submits | graphics / high | 0.503/1.342, 1.323/1.345 | 1.922/2.090 | 2.326/3.321, 2.383/3.383 |
+| 2.7 ms submits | graphics / realtime | 0.396/0.449, 0.399/0.441 | 1.930/1.980 | 2.299/2.395, 1.995/2.402 |
+| 10.3 ms submits | async / default | 1.660/1.937, 1.660/1.978 | 2.275/2.599 | 3.927/4.305, 3.929/4.347 |
+| 10.3 ms submits | async / realtime | 2.275/2.369, 0.696/2.443 | 2.273/2.527 | 3.913/4.884, 2.973/4.916 |
+| 10.3 ms submits | graphics / high | 1.664/1.683, 1.664/1.688 | 2.277/2.384 | 3.922/4.049, 3.930/4.203 |
+| 10.3 ms submits | graphics / realtime | 0.698/0.797, 0.697/1.221 | 2.289/2.430 | 2.984/3.113, 2.965/3.492 |
+
+Real KMS capture (mpv counter clip, 10.3 ms burn), total p50/p99:
+- graphics / realtime: 3.065/3.873, with 0 torn frames.
+- async / default: 3.413/5.345.
+
+What the numbers show:
+- **Only REALTIME on the graphics family helps.** The CSC wait drops by about 1 ms (1.66 to 0.70) and total p99 improves by about 1 ms.
+- **HIGH does nothing, and REALTIME on async compute is worse.**
+- **Idle cost:** REALTIME adds a constant 0.16 ms to the CSC at idle.
+- **NVENC is not affected.** Its encode time still grows by about 1.5 ms under load whatever the Vulkan priority or CUDA stream priority.
+
+**Incident.** At 19:35:09, a few seconds after a REALTIME graphics-family capture started next to mpv, the GPU logged Xid 51 (BAD_TSG on runlist 0) and then Xid 154 (reset required). Other agents' GPU clients were also running at the time.
+- Since then, no process can create a GPU context until reboot.
+- Cause not proven, but this was the likely trigger.
+- REALTIME/HIGH are therefore **opt-in only**. The default is no global priority on async compute.
+- I am not recommending swagstreamd use it until a repeat test after the reboot shows it is stable.
+- If it does prove stable, the plan is a nice'd encode worker (or swagstreamd itself installed via install-nice-binary), gated by a flag.
+
 ## 6. HDR10 (M1): host side, tests 1/3/4/6/7 — details in docs/results/hdr.md
 
 - Colour state is read per stream from the connector (unprivileged): `Colorspace`, `HDR_OUTPUT_METADATA`
