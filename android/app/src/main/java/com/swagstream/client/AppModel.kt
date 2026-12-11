@@ -37,9 +37,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             saved.forEach { out[it.key] = it }
             discovered.forEach { d ->
                 val match = out.values.firstOrNull { it.key == d.key || (it.address == d.address && it.port == d.port) }
+                // a different host id at the same address (host reinstalled / new identity): our pair key is stale
+                val stale = match != null && match.paired && match.hostId.isNotEmpty() && d.hostId.isNotEmpty() &&
+                    !match.hostId.equals(d.hostId, true)
                 if (match != null) out[match.key] = match.copy(address = d.address, port = d.port, lastSeenMs = d.lastSeenMs,
-                    name = if (match.manual && match.name == match.address) d.name else match.name,
-                    hostId = d.hostId.ifEmpty { match.hostId })
+                    name = if (match.name == match.address) d.name else match.name,
+                    hostId = d.hostId.ifEmpty { match.hostId },
+                    paired = match.paired && !stale).also { it.hostSaysPaired = d.hostSaysPaired }
                 else out[d.key] = d
             }
             return out.values.toList()

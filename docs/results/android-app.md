@@ -95,3 +95,45 @@ fixed on main 19:34).
 HDR over Wi-Fi: NOT measured yet. One attempt with the latest main negotiated HDR10 correctly (host `colour HDR10`,
 client `video config: hdr 1 full_range 0 mastering 420.0-0.3230 nits CLL 420 FALL 210`), but the host failed in
 vkCreateDevice (GPU entered NV_ERR_RESET_REQUIRED at 19:35, unrelated to the client); PC reboot pending.
+
+
+## Wi-Fi runs after the reboot (2026-12-11 19:44-19:50, main @ e89fb6f + this branch)
+
+swagstreamd on the PC (SCHED_FIFO net thread, fixed loss tracker), HEVC Main10 1080p120 4 slices, CC on, Odin on
+5 GHz Wi-Fi. Harness: 250 ms period, pad 15 A drives the host test-pattern marker. All values ms, p50 / p95 (p99).
+Another agent's localhost swagstreamd test (port 9922) ran on the same GPU during the SDR run.
+
+| Stage | SDR test pattern | HDR10 test pattern | SDR KMS plug (mpv) | HDR10 KMS plug (mpv HDR clip) |
+|---|---|---|---|---|
+| **input inject -> photon (present fence)** | **28.59 / 35.59** (162/162 detected) | **28.20 / 33.85** (162/162) | n/a (no marker) | n/a (no marker) |
+| input inject -> marker detected | 13.54 / 22.50 | 12.54 / 19.58 | - | - |
+| host capture -> encode end | 0.96 / 1.47 | 1.06 / 1.83 | 1.37 / 2.88 | 2.07 / 2.40 |
+| host capture -> last packet sent | 1.47 / 3.01 | 1.52 / 2.33 | 2.46 / 5.35 | 3.57 / 4.64 |
+| capture -> last packet received (host + Wi-Fi) | 2.02 / 4.34 (5.77) | 1.75 / 4.03 (5.17) | 3.34 / 6.95 (8.57) | 4.65 / 6.86 (8.59) |
+| last packet -> decoded | 2.04 / 3.08 (4.07) | 2.00 / 2.57 (4.06) | 2.41 / 4.07 (4.75) | 2.47 / 3.35 (3.75) |
+| decoded -> SF latch | 4.97 / 9.11 (9.81) | 4.82 / 9.12 (9.82) | 5.79 / 9.65 (10.37) | 6.51 / 10.02 (11.05) |
+| latch -> present fence | 9.95 / 10.09 | 9.95 / 10.10 | 9.94 / 10.10 | 10.03 / 10.16 |
+| **capture -> photon (glass)** | **19.44 / 23.79 (25.09)** | **19.15 / 23.43 (25.03)** | 21.99 / 27.23 (29.14) | 23.58 / 28.32 (29.67) |
+| frames shown / received | 5828 / 6255 | 5856 / 6250 | 1606 / 1704 | 1220 / 1222 |
+
+- HDR adds no latency over SDR here (capture->photon p50 19.15 vs 19.44 ms) — HDR.md test 7, client view.
+- KMS runs capture only what the plug shows: mpv drew testsrc2 at ~57 fps (SDR) and the HDR clip at ~29 fps, so the
+  "not shown" counts and the frame totals are not comparable with the 120 fps test pattern. The harness rows are
+  empty for KMS (no marker in desktop content).
+- latch -> present is a constant ~10 ms: SurfaceFlinger latches one vsync before scan-out + the 120 Hz scan-out
+  itself; decoded -> latch (avg ~5 ms) is the wait for the next SF wake-up. Phase alignment (android-video) targets that.
+- Host CC: the target rate swings 16-130 Mbit/s with 0 loss and capacity estimates ~250 Mbit/s; CC traces for
+  host-session-net are in the PC cache dir (`cc_sdr.csv`, `cc_hdr.csv`, `cc_kms.csv`, `cc_kmshdr.csv`, not in git).
+
+HDR signalling, KMS plug with KWin HDR on (HDR.md tests 2 and 5 groundwork):
+host `colour auto (follow KWin)` -> `config 2 from frame 1: HDR (transfer 16), mastering 420.0/0.3230 nits, MaxCLL 420
+MaxFALL 210`; client `video config: hdr 1 full_range 0 mastering 420.0-0.3230 nits CLL 420 FALL 210`; SurfaceFlinger:
+`swagvideo ... dataspace=BT2020_ITU_PQ (298188800) hdr metadata types=1`, BufferStateLayer `BT2020 SMPTE 2084 Limited range`.
+
+Test 6 over Wi-Fi (test pattern): menu toggle HDR -> SDR -> HDR: `REQUEST_CONFIG hdr=0` -> host `colour mode 1: source
+restarted in 223.8 ms, frame ids continue at 584` -> client `STREAM_CONFIG 2 ... video config: hdr 0`; back:
+`source restarted in 245.6 ms` -> `STREAM_CONFIG 3`, `hdr 1`, mastering 420/0.323, CLL 420 FALL 203. No reconnect, no restart.
+
+Discovery: works. Broadcasts from the Odin reach the PC on 9901 both as 192.168.50.255 and 255.255.255.255 (verified
+with a listener using IP_PKTINFO); the earlier "no discovery" was swagstreamd having exited (another process stopped it),
+not ufw. The host list now also detects a stale pair key (same address, different host id) and shows "Needs pairing".
