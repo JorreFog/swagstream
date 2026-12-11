@@ -38,7 +38,7 @@ AGP 8.13, Gradle 8.13, Kotlin 2.1.21 + Compose, NDK 28.2, CMake 3.22.1, arm64-v8
 | Item | Result (Odin, 2026-12-11, fakehost) |
 |---|---|
 | Display caps read | `display HDR types=2, 3 max=420.0 avg=210.16 min=0.323 mode=AUTO -> caps.hdr=3` |
-| Caps on the wire | host logged `CAPS ... hdr 1 max 420 nits min 323 mnits` (caps.hdr from the first launch with an older bit mapping; avg nits needs a CLIENT_CAPS field, requested) |
+| Caps on the wire | host logged `CAPS ... hdr 1 max 420 nits min 323 mnits` (the native glue flattened the bits to bit0 only; fixed after this run to pass bit0 PQ + bit1 HLG, not re-run on the device. Avg nits needs a CLIENT_CAPS field, requested) |
 | Setting | Settings > HDR: Auto / On / Off (Auto = display reports HDR10) |
 | Test 6, mid-session toggle | in-stream menu "HDR: off (switch to HDR10)" -> `REQUEST_CONFIG hdr=1` -> host `REQUEST_CONFIG transfer 16 primaries 9` -> `STREAM_CONFIG 2` -> decoder recreated, IDR, stream continues; back to SDR -> `STREAM_CONFIG 3`, continues. No app restart. While on: SurfaceFlinger shows `swagvideo` layer `dataspace=BT2020 SMPTE 2084 Full range`, composition DEVICE |
 | UI in HDR | menu and stats are SDR layers drawn dim over the video; the menu scrim darkens the video (screenshot taken; screencap is SDR-mapped, so not valid for HDR brightness) |

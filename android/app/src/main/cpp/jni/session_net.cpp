@@ -59,7 +59,7 @@ public:
         c.refresh_mhz = uint32_t(p.refresh_mhz);
         c.codec_mask = codecbit::kHevcMain | codecbit::kHevcMain10 | codecbit::kAv1Main | codecbit::kAv1Main10;
         c.max_decoders = 1;
-        c.hdr = p.hdr ? 0x1 : 0;
+        c.hdr = uint8_t(p.hdr & 0x3);   // bit0 HDR10 PQ, bit1 HLG (PROTOCOL caps)
         c.max_bitrate_kbps = uint32_t(p.bitrate_kbps);
         c.panel_max_nits = uint16_t(p.panel_max_nits);
         c.panel_min_millinits = uint16_t(p.panel_min_millinits);
