@@ -196,6 +196,10 @@ JNIEXPORT jfloatArray JNICALL FN(hdrDisplayTarget)(JNIEnv* env, jclass, jfloat s
     return a;
 }
 
+JNIEXPORT void JNICALL FN(sessionSetDisplayLuminance)(JNIEnv*, jclass, jlong h, jint white, jint peak, jfloat slider) {
+    if (h) S(h)->set_display_luminance(white, peak, slider);
+}
+
 JNIEXPORT void JNICALL FN(sessionSetLink)(JNIEnv*, jclass, jlong h, jint rssi, jint mbps) {
     if (h) S(h)->set_link(rssi, mbps);
 }

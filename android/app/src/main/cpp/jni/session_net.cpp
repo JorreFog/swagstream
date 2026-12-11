@@ -161,6 +161,20 @@ public:
         cs_->update_caps(c);
     }
 
+    void set_display_luminance(int sdr_white_nits, int peak_nits, float slider) override {
+        if (!cs_) return;
+        DisplayLuminance d;
+        d.sdr_white_nits = uint16_t(std::clamp(sdr_white_nits, 0, 65535));
+        d.peak_nits = uint16_t(std::clamp(peak_nits, 0, 65535));
+        {
+            std::lock_guard lk(caps_mu_);
+            d.min_millinits = caps_.panel_min_millinits;
+        }
+        d.brightness_1e4 = uint16_t(std::clamp(int(slider * 10000.f + 0.5f), 0, 10000));
+        LOGI("DISPLAY_LUMINANCE: SDR white %d, peak %d PQ nits (slider %.3f)", sdr_white_nits, peak_nits, slider);
+        cs_->send_display_luminance(d);
+    }
+
     // HDR.md test 6: REQUEST_CONFIG with only the colour fields set (0 = no preference everywhere else)
     void request_hdr(bool on) override {
         if (!cs_) return;

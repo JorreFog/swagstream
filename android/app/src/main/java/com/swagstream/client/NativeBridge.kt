@@ -55,6 +55,7 @@ object NativeBridge {
     /** Live display volume (HDR tone-map target) -> CLIENT_CAPS update; no-op if unchanged. */
     /** swv_hdr_display_target_for(slider): [windowBrightness, sdrWhitePqNits, peakPqNits, overlayScaleSrgb, overlayScaleLinear, model] */
     @JvmStatic external fun hdrDisplayTarget(slider: Float): FloatArray?
+    @JvmStatic external fun sessionSetDisplayLuminance(session: Long, sdrWhiteNits: Int, peakNits: Int, slider: Float)
     @JvmStatic external fun sessionSetDisplayVolume(session: Long, maxNits: Int, avgNits: Int, minMilliNits: Int)
     @JvmStatic external fun sessionSetLink(session: Long, rssiDbm: Int, linkMbps: Int)
 

@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import kotlin.math.roundToInt
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -372,6 +373,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setScale(scale, scale, scale, 1f) }))
         else null
         statsView.setRenderEffect(fx); menuView.setRenderEffect(fx)
+        if (t != null && t != hdrTarget && session != 0L)
+            NativeBridge.sessionSetDisplayLuminance(session, t.sdrWhitePqNits.roundToInt(), t.peakPqNits.roundToInt(),
+                DisplayVolume.slider(this))
         if (t != hdrTarget || want != boostOn) {
             Log.i(TAG, if (t == null) "hdr boost off (window brightness = system)" else
                 "hdr boost: slider %.3f -> window %.2f, sdr white %.0f PQ nits, peak %.0f, overlay x%.3f sRGB (model %d)"

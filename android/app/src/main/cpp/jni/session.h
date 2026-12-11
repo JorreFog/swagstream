@@ -61,6 +61,8 @@ public:
     virtual bool hdr_active() const { return false; }
     virtual void request_hdr(bool) {}
     virtual void set_display_volume(int /*max_nits*/, int /*avg_nits*/, int /*min_millinits*/) {}
+    // DISPLAY_LUMINANCE (PROTOCOL 7.3.2): what the boosted panel shows as the user's SDR white / its peak, as PQ nits
+    virtual void set_display_luminance(int /*sdr_white_nits*/, int /*peak_nits*/, float /*slider*/) {}
     void set_link(int rssi_dbm, int link_mbps) { rssi_ = rssi_dbm; link_mbps_ = link_mbps; }
 
     // input entry points (PROTOCOL §8); default = local InputSender (offline), NetSession uses common/
