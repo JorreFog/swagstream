@@ -185,6 +185,17 @@ JNIEXPORT void JNICALL FN(sessionSetDisplayVolume)(JNIEnv*, jclass, jlong h, jin
     if (h) S(h)->set_display_volume(mx, avg, mn_milli);
 }
 
+// [hdr_window_brightness, sdr_white_pq_nits, peak_pq_nits, overlay_scale_srgb, overlay_scale_linear, model]
+JNIEXPORT jfloatArray JNICALL FN(hdrDisplayTarget)(JNIEnv* env, jclass, jfloat slider) {
+    swv_hdr_display_target t{};
+    if (swv_hdr_display_target_for(slider, &t) < 0) return nullptr;
+    float v[6] = {t.hdr_window_brightness, t.sdr_white_pq_nits, t.peak_pq_nits, t.overlay_scale_srgb,
+                  t.overlay_scale_linear, float(t.model)};
+    jfloatArray a = env->NewFloatArray(6);
+    if (a) env->SetFloatArrayRegion(a, 0, 6, v);
+    return a;
+}
+
 JNIEXPORT void JNICALL FN(sessionSetLink)(JNIEnv*, jclass, jlong h, jint rssi, jint mbps) {
     if (h) S(h)->set_link(rssi, mbps);
 }

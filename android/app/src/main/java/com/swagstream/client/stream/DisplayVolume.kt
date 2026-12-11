@@ -43,6 +43,18 @@ object DisplayVolume {
         return if (!linearTest) v else Volume((v.maxNits * brightness).toInt(), (v.avgNits * brightness).toInt(), v.minMilliNits)
     }
 
+    /** The system brightness slider position 0..1 as android-video's model expects it: (SCREEN_BRIGHTNESS - 1) / 254. */
+    fun slider(ctx: Context): Float =
+        ((Settings.System.getInt(ctx.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 255) - 1) / 254f).coerceIn(0f, 1f)
+
+    /** android-video's HDR display target for a slider position (swv_hdr_display_target_for, HDR blocker 1). */
+    data class HdrTarget(val windowBrightness: Float, val sdrWhitePqNits: Float, val peakPqNits: Float,
+                         val overlayScaleSrgb: Float, val overlayScaleLinear: Float, val model: Int)
+
+    fun hdrTarget(slider: Float): HdrTarget? = com.swagstream.client.NativeBridge.hdrDisplayTarget(slider)?.let {
+        HdrTarget(it[0], it[1], it[2], it[3], it[4], it[5].toInt())
+    }
+
     /** Calls [onChange] (debounced 250 ms, main thread) whenever the system brightness changes. */
     class Watcher(private val ctx: Context, private val handler: Handler, private val onChange: (Float) -> Unit) {
         private val fire = Runnable { val b = brightness(ctx); Log.i(TAG, "brightness now %.3f".format(b)); onChange(b) }

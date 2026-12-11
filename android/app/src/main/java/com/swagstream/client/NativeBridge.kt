@@ -53,6 +53,8 @@ object NativeBridge {
     /** Ask the host to switch the running stream to HDR10 PQ (true) or SDR BT.709 (false) via REQUEST_CONFIG. */
     @JvmStatic external fun sessionRequestHdr(session: Long, hdr: Boolean)
     /** Live display volume (HDR tone-map target) -> CLIENT_CAPS update; no-op if unchanged. */
+    /** swv_hdr_display_target_for(slider): [windowBrightness, sdrWhitePqNits, peakPqNits, overlayScaleSrgb, overlayScaleLinear, model] */
+    @JvmStatic external fun hdrDisplayTarget(slider: Float): FloatArray?
     @JvmStatic external fun sessionSetDisplayVolume(session: Long, maxNits: Int, avgNits: Int, minMilliNits: Int)
     @JvmStatic external fun sessionSetLink(session: Long, rssiDbm: Int, linkMbps: Int)
 

@@ -113,6 +113,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         NativeBridge.rumbleSink = { pad, low, high, ms -> rumble(pad, low, high, ms) }
         brightnessWatcher = DisplayVolume.Watcher(this, ui) { b ->
+            updateHdrBoost()
             val s = session
             if (s != 0L) DisplayVolume.effective(display, b).let { v ->
                 NativeBridge.sessionSetDisplayVolume(s, v.maxNits, v.avgNits, v.minMilliNits)
@@ -230,6 +231,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     override fun onResume() {
         super.onResume()
+        paused = false; updateHdrBoost()
         acquireWifiLocks()
     }
 
@@ -247,6 +249,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
         releaseWifiLocks()
         setKeepOn(false)
+        paused = true; updateHdrBoost()
     }
 
     override fun onStop() {
@@ -350,12 +353,42 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     /** current stream is HDR10 PQ (from the host's STREAM_CONFIG) */
     private var hdrActive = false
 
+    /**
+     * HDR blocker 1 (android-video contract, BOARD 2026-12-11 21:01): while an HDR stream is shown the window runs at
+     * t.windowBrightness (the panel boost; the host maps SDR white to t.sdrWhitePqNits), and our own SDR overlays are
+     * scaled by t.overlayScaleSrgb so they keep the brightness they have at the user's slider. Restored on SDR / pause.
+     */
+    private var hdrTarget: DisplayVolume.HdrTarget? = null
+    private var boostOn = false
+
+    private fun updateHdrBoost() {
+        val want = hdrActive && !paused
+        val t = if (want) DisplayVolume.hdrTarget(DisplayVolume.slider(this)) else null
+        val lp = window.attributes
+        val wb = t?.windowBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        if (lp.screenBrightness != wb) { lp.screenBrightness = wb; window.attributes = lp }
+        val scale = t?.overlayScaleSrgb ?: 1f
+        val fx = if (scale < 0.999f) android.graphics.RenderEffect.createColorFilterEffect(
+            android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setScale(scale, scale, scale, 1f) }))
+        else null
+        statsView.setRenderEffect(fx); menuView.setRenderEffect(fx)
+        if (t != hdrTarget || want != boostOn) {
+            Log.i(TAG, if (t == null) "hdr boost off (window brightness = system)" else
+                "hdr boost: slider %.3f -> window %.2f, sdr white %.0f PQ nits, peak %.0f, overlay x%.3f sRGB (model %d)"
+                    .format(DisplayVolume.slider(this), t.windowBrightness, t.sdrWhitePqNits, t.peakPqNits, t.overlayScaleSrgb, t.model))
+        }
+        hdrTarget = t; boostOn = want
+    }
+    private var paused = false
+
     private val tick = object : Runnable {
         override fun run() {
             val s = session
             if (s != 0L) {
                 NativeBridge.sessionState(s, stateBuf)
-                state = stateBuf[0]; msSinceFrameChange = stateBuf[1]; hdrActive = stateBuf[2] != 0L
+                state = stateBuf[0]; msSinceFrameChange = stateBuf[1]
+                val hdrNow = stateBuf[2] != 0L
+                if (hdrNow != hdrActive) { hdrActive = hdrNow; updateHdrBoost() }
                 // harness finished: write the CSVs while the stream is still up (adb pull afterwards)
                 if (!csvDumped && SystemClock.uptimeMillis() > harnessEndAt) {
                     csvDumped = true; NativeBridge.harnessStop(s); dumpCsv(s)
