@@ -159,9 +159,30 @@ Results (`android-video/hdr_seq_results.txt`):
 | SDR 10-bit | 96 | 100, 300, 502, 700, 940, 64 (min = max) | 512 / 512 |
 | HDR again | 96 | 167, 509, 573, 640, 723, 64 | 512 / 512 |
 
-The values are bit-exact against the encoded source, so the decode path does not alter code values. Test 4
-(host tone-mapping to 420 nits, SDR white at 203 nits) needs the host's HDR test pattern. The client side is
-ready: probe points in a `swv_set_probe` call, results in the callback.
+The values are bit-exact against the encoded source, so the decode path does not alter code values. The host's own pattern is covered in the next subsection.
+
+### Tests 3/4 on the host's own HDR pattern, decoded on the Odin — PASS
+
+The stream came from host-capture-encode's `swag-capbench --source pattern --color hdr --display 420:210:0.323
+--frames 480` (NVENC HEVC Main10, tone-mapped to the Odin). It was muxed to mp4 at 120 fps and played through
+the client path on the Odin, with probes at the pattern's patch centres (x = 128 + 160i, y = 128):
+
+| patch | host expected Y / Cb / Cr | Odin decoded (8x8 mean, 120 frames, min = max) |
+|---|---|---|
+| grey 0.5 | 211.2 / 512 / 512 | 211 / 512 / 512 |
+| grey 100 | 510.0 / 512 / 512 | 510 / 512 / 512 |
+| grey 203 | 572.9 / 512 / 512 | 573 / 512 / 512 |
+| grey 420 | 628.1 / 512 / 512 | 628 / 512 / 512 |
+| grey 1000 (tone-mapped) | 640.3 / 512 / 512 | 640 / 512 / 512 |
+| 2020 red | 197.7 / 439.3 / 772.3 | 198 / 439 / 772 |
+| 2020 green | 409.0 / 324.4 / 272.7 | 409 / 324 / 273 |
+| 2020 blue | 94.2 / 772.3 / 491.1 | 94 / 772 / 491 |
+
+The worst error is 0.4 codes, which is the rounding of the host's fractional target to integer codes. Every
+value is identical to the host's own ffmpeg decode. In the same run, `check_hdr_sf.sh` passed for HDR. Decode
+p50 was 1.92 ms at this stream's rate (`android-video/hdr_host_pattern_probe.txt`, `hdr_host_pattern_sf.txt`).
+Test 4 on the client therefore matches the host: the 1000-nit patch arrives as PQ 640 (418.9 nits) and
+graphics white as 573 (203.7 nits).
 
 ### Test 6, client half: SDR fallback + switching mid-session — PASS
 
