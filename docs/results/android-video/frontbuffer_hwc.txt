@@ -1,0 +1,16 @@
+Display 4630946904417961859 (active) HWC layers:
+---------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Layer name
+ Z | Window Type | Layer Class | Comp Type | Transform | Disp Frame (LTRB) | Source Crop (LTRB) | Frame Rate (Explicit) (Seamlessness) [Focused]
+---------------------------------------------------------------------------------------------------------------------------------------------------------------
+ dev.swagstream.videotest/dev.swagstream.videotest.TestActivity#17451
+ rel 0 | 1 | 0 | DEVICE | 0 | 0 0 1080 1920 | 0.0 0.0 1080.0 1920.0 | 120.00 Hz ExactOrMultiple SeamedAndSeamless [*]
+---------------------------------------------------------------------------------------------------------------------------------------------------------------
+ NavigationBar0#12152
+ rel 0 | 2019 | 0 | DEVICE | 0 | 0 1809 1080 1920 | 0.0 0.0 1080.0 111.0 | [ ]
+---------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Planner is disabled
+fb: EGL_KHR_mutable_render_buffer=1 EGL_ANDROID_front_buffer_auto_refresh=1
+fb: single-buffer request 1, auto-refresh request 1 -> context render buffer SINGLE
+fb: window 1080x1920, mode front buffer

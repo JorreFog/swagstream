@@ -131,3 +131,93 @@ lock. The 1-second window covers only one phase, so the comparison is weak.
 - HDR10: see `docs/results/hdr.md`.
 - The phase-lock numbers come from a client-side emulation. A host-side loop adds network jitter to the
   arrival time.
+
+## M3 experiments (2026-12-11, Odin, user brightness, 10-12 s runs on moving content)
+
+The reference is `clip_hevc.mp4`: NVENC HEVC Main10 1080p120 at about 48 Mbit/s, with testsrc2 plus noise.
+Raw data is in `android-video/` (`m_*`, `f_*`, `m_stripes_csv.tar.gz`).
+
+### 4 vertical stripes, separate decoders and layers: worse, dropped
+
+The stripe clips are four 480x1080 NVENC Main10 streams cut from the same source, about 13 Mbit/s each.
+Each stripe has its own `swv_session` (its own decoder and its own ASurfaceControl layer) at
+`swv_config.dst_x = k*480`. All four are fed at the same instant. The merge is done by
+`tools/stripes_summary.py`.
+
+| run | queued -> decoded (whole frame) p50 / p99 | queued -> present p50 / p95 / p99 | frames not shown whole |
+|---|---|---|---|
+| 1 decoder (`m_ref`) | 2.94 / 3.83 ms | 17.05 / 21.28 / 21.82 ms | 2.5 % SF drops |
+| 4 stripes (`m_st`) | 3.74 / 7.08 ms (last stripe) | 17.74 / 20.52 / 20.95 ms | **25.6 % torn or partly dropped** |
+| 1 decoder + phase lock (`m_refpl`) | 2.87 / 3.43 ms | 14.27 / 14.49 / 14.57 ms | 2.8 % |
+| 4 stripes + phase lock on the worst stripe (`m_stpl`) | 3.50 / 6.78 ms | 14.73 / 14.93 / 15.01 ms (whole frames only) | **42.6 %** |
+
+The phase-locked runs aim the p10 margin at 0.5 ms. The four decoders share one hardware video core, so they
+do not decode in parallel. The last stripe of a frame finishes later than a single full-frame decode, and the
+spread between stripes is 1.1 ms p50 and up to 5 ms. Because the four layers latch independently, 26-43 % of
+frames reach the screen with stripes from different frames (visible tearing).
+
+A single transaction for all four would fix the tearing, but only at the cost of waiting for the slowest
+stripe, which is already slower than one decoder. On this SoC, splitting the picture adds decode time
+instead of overlapping it.
+
+**Verdict:** not worth pursuing. Per-slice feeding into one decoder (already measured, see the partial-frame
+section) remains the way to overlap network and decode.
+
+### Front-buffer rendering in portrait: works mechanically, display path about 8 ms shorter in a model, NOT photon-verified
+
+How it works: `SWV_PRESENT_FRONTBUFFER`. The test app runs with `mode=fb portrait=1 takesurface=1` (the
+activity's own window surface; no SurfaceView). A GL thread imports each decoded image (EGLImage, decoder
+fence waited on the GPU), rotates it 90 degrees in the shader and draws it into a single-buffered,
+auto-refreshed EGL window surface.
+
+Measured mechanics (`android-video/frontbuffer_hwc.txt`):
+- `EGL_KHR_mutable_render_buffer=1`, `EGL_ANDROID_front_buffer_auto_refresh=1`, and the context render
+  buffer reports **SINGLE**.
+- The HWC shows our window as a DEVICE layer, RGBA_8888_UBWC, transform 0, 1080x1920, 120 Hz. The only other
+  layer is the gesture bar.
+- The picture fills the portrait panel correctly rotated (`frontbuffer_portrait.png`; screencap is
+  GPU-composited, so it shows content and orientation, not timing).
+- Decoded -> GPU write done: p50 1.32 / p99 2.91 ms. Queued -> GPU done: p50 4.31 / p99 5.91 ms.
+  0 frames dropped by us.
+
+Timing on the refresh grid (`tools/vsync_photon.py`):
+- The test app records AChoreographer ticks (`vsync=1`). Every SurfaceControl present fence lands 7.38 ms
+  (7.30-7.44) after the preceding tick, so hardware vsync = tick + 7.38 ms.
+- SurfaceControl: scan-out start = the present fence.
+- Front buffer: scan-out start = the first hardware vsync at or after GPU-done. This is a model that assumes
+  the display engine fetches the shared buffer at the next refresh.
+
+| run | queued -> scan-out start p50 / p95 / p99 |
+|---|---|
+| SurfaceControl, landscape SurfaceView (`f_sc`, measured present fence) | 17.50 / 21.27 / 21.92 ms |
+| front buffer, single (`f_fb`, model) | 9.09 / 12.21 / 12.81 ms |
+| front buffer, single, 2nd run (`f_fb2`, model) | 7.56 / 12.63 / 13.29 ms |
+| control: same GL path, double-buffered with a swap per frame (`f_fbd`, model) | 8.97 / 12.01 / 12.79 ms |
+
+The model cannot tell single-buffered from double-buffered: the control gives the same numbers. Yet a
+double-buffered swap certainly goes through SurfaceFlinger's queue/latch/present (about +10 ms). So these
+numbers show only the best case: GPU-done plus the wait for the next refresh. They do not show that the panel
+lights up that early.
+
+The panel is a DSI command-mode panel (`Mode:Command` in the SDM dump). That means the display engine pushes
+frames into the panel's own RAM, which could add or hide a refresh. Settling this needs a photon measurement
+(see "Next").
+
+**Verdict:** promising but unproven. If the model holds, it removes about 8 ms of the 14 ms display term from
+the first Wi-Fi run. That gain makes it the biggest lever left on the client, but it is not yet a product
+path.
+
+Costs:
+- portrait only, with the content rotated in the shader;
+- one GPU pass per frame (about 1.3 ms);
+- tearing is possible by design, because the GPU writes while the panel reads;
+- the app must be the only layer (a menu or overlay would need a different path);
+- SDR only so far.
+
+### Next
+
+1. **Photon check for the front buffer.** One option is a slow-motion camera filming the Odin while the
+   host's marker toggles, with FB and SC runs back to back. The other is the host harness with a photodiode.
+   Without one of these, front buffer stays an experiment.
+2. **Phase alignment on the host.** It is still the cheap, proven lever on the SurfaceControl path: about
+   -3 ms p50 and much better p99 (see above, and BOARD).

@@ -56,7 +56,7 @@ public class TestActivity extends Activity implements SurfaceHolder.Callback2 {
         lp = getWindow().getAttributes();
         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         getWindow().setAttributes(lp);
-        android.view.WindowInsetsController ic = getWindow().getInsetsController();
+        android.view.WindowInsetsController ic = take ? null : getWindow().getInsetsController();  // no decor view with takeSurface
         if (ic != null) {
             ic.hide(android.view.WindowInsets.Type.systemBars());
             ic.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
