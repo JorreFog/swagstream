@@ -32,6 +32,9 @@ static void usage() {
                  "  --csv FILE          per-frame host timing CSV\n"
                  "  --cc-csv FILE       per-frame congestion-control trace CSV (train, queue delay, rate, action)\n"
                  "  --config DIR        config dir (default ~/.config/swagstream)\n"
+                 "  --sdr-white NITS     plug in HDR, stream SDR: nits mapped to SDR white (default: KWin's SDR brightness)\n"
+                 "  --sdr-knee K        0.5..1: roll highlights off from K*white instead of clipping (default 1)\n"
+                 "  --kwin-hdr-follow   KMS: switch KWin's HDR on the connector off while the client wants SDR, restore after\n"
                  "  --no-phase          ignore the client's VSYNC_REPORT (no frame-timing phase alignment)\n"
                  "  --phase-target-us N wanted client present margin (default 500, p10)\n"
                  "  --no-rt             don't ask for SCHED_FIFO on the net/synthetic threads\n"
@@ -84,6 +87,9 @@ int main(int argc, char** argv) {
         else if (a == "-v") o.verbose = true;
         else if (a == "--no-rt") o.rt = false;
         else if (a == "--no-phase") o.phase_align = false;
+        else if (a == "--sdr-white") o.sdr_white_nits = std::stof(next());
+        else if (a == "--sdr-knee") o.sdr_knee = std::stof(next());
+        else if (a == "--kwin-hdr-follow") o.kwin_hdr_follow = true;
         else if (a == "--phase-target-us") o.phase_target_us = std::stoi(next());
         else { usage(); return a == "-h" || a == "--help" ? 0 : 2; }
     }

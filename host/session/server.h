@@ -50,6 +50,11 @@ struct ServerOptions {
     std::string cc_csv_path;    // per-TRAIN_REPORT congestion-control trace CSV
     bool verbose = false;
     bool rt = true;
+    float sdr_white_nits = 0;   // HDR scan-out -> SDR stream: SDR white (0 = KWin's sdr-brightness, else 203)
+    float sdr_knee = 1.0f;      // < 1: roll highlights off from knee*white instead of clipping
+    // KMS source: switch KWin's HDR on the connector off while the client wants SDR, and back on afterwards
+    // (kscreen-doctor). Off by default; the CSC pass converts HDR scan-out to SDR either way.
+    bool kwin_hdr_follow = false;
     bool phase_align = true;    // follow the client's VSYNC_REPORT (sources that can shift their clock)
     int phase_target_us = 500;  // wanted present margin (client sends the p10 margin)             // SCHED_FIFO for the net + synthetic source threads (best effort)
 };

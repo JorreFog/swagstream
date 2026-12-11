@@ -1,6 +1,11 @@
 #include "source.h"
+#include "kwin_json.h"
+
+#include <spawn.h>
+#include <sys/wait.h>
 
 #include <atomic>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -161,6 +166,44 @@ bool pipeline_shift_phase(P& p, int64_t ns) {
     }
 }
 
+}  // namespace
+
+float kwin_sdr_brightness(const std::string& connector) {
+    FILE* f = popen("kscreen-doctor -j 2>/dev/null", "r");
+    if (!f) return 0;
+    std::string j;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) j.append(buf, n);
+    pclose(f);
+    return parse_kwin_sdr_brightness(j, connector);
+}
+
+int kwin_hdr_enabled(const std::string& connector) {
+    FILE* f = popen("kscreen-doctor -o 2>/dev/null", "r");
+    if (!f) return -1;
+    std::string j;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) j.append(buf, n);
+    pclose(f);
+    return parse_kwin_hdr_enabled(j, connector);
+}
+
+bool kwin_set_hdr(const std::string& connector, bool on) {
+    for (char ch : connector)  // argv, no shell; still refuse anything that is not a connector name
+        if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '-') return false;
+    std::string arg = "output." + connector + ".hdr." + (on ? "enable" : "disable");
+    char* argv[] = {const_cast<char*>("kscreen-doctor"), arg.data(), nullptr};
+    pid_t pid;
+    if (posix_spawnp(&pid, "kscreen-doctor", nullptr, nullptr, argv, environ) != 0) return false;
+    int st = 0;
+    if (waitpid(pid, &st, 0) < 0) return false;
+    return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+namespace {
+
 class PipelineSource final : public FrameSource {
 public:
     bool init(const SourceConfig& c, std::string* err) {
@@ -180,6 +223,14 @@ public:
         vc.display.max_nits = c.target_max_nits;
         vc.display.max_avg_nits = c.target_avg_nits;
         vc.display.min_nits = c.target_min_nits;
+        vc.sdr_white_nits = c.sdr_white_nits;
+        vc.sdr_knee = c.sdr_knee;
+        if (vc.sdr_white_nits <= 0 && c.kind == 0 /* SourceKind::Kms */) {
+            vc.sdr_white_nits = kwin_sdr_brightness(c.connector);
+            if (vc.sdr_white_nits > 0)
+                std::fprintf(stderr, "swagstreamd: KWin SDR brightness of %s: %.0f nits (SDR white for HDR->SDR)\n",
+                             c.connector.c_str(), vc.sdr_white_nits);
+        }
         p_ = VideoPipeline::create(vc, err);
         return p_ != nullptr;
     }

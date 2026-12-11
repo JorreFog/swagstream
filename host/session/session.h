@@ -62,6 +62,8 @@ private:
     void check_lost(uint64_t now);
     void send_stats(uint64_t now);
     void on_vsync(const VsyncReport& r);
+    void kwin_follow(int want_color);
+    bool kwin_hdr_restore_ = false;  // we switched KWin's HDR off on the connector: switch it back on
     void on_audio(const uint8_t* p, size_t n, uint64_t t);
 
     const ServerOptions& o_;

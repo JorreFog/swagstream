@@ -35,7 +35,17 @@ struct SourceConfig {
     int color = 1;
     bool rt = true;  // synthetic source thread: SCHED_FIFO 10 best effort (the VideoPipeline thread does its own)
     float target_max_nits = 0, target_avg_nits = 0, target_min_nits = 0;  // client panel (0 = unknown)
+    // HDR scan-out streamed as SDR: nits that become SDR white (0 = KWin's sdr-brightness of the connector, else
+    // 203) and the highlight knee (1 = clip).
+    float sdr_white_nits = 0;
+    float sdr_knee = 1.0f;
 };
+
+// KWin's SDR reference luminance ("sdr-brightness", nits) of a connector from `kscreen-doctor -j`; 0 if unknown.
+float kwin_sdr_brightness(const std::string& connector);
+// KWin HDR state of a connector from `kscreen-doctor -o` (1 on, 0 off, -1 unknown) and switching it.
+int kwin_hdr_enabled(const std::string& connector);
+bool kwin_set_hdr(const std::string& connector, bool on);
 
 class FrameSource {
 public:

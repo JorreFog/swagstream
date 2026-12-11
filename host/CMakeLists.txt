@@ -42,6 +42,8 @@ target_link_libraries(swag-recv PRIVATE swag_hostcore)
 
 add_executable(swag-netem main/swag_netem.cpp)
 target_link_libraries(swag-netem PRIVATE swagcommon)
+add_executable(test_kwin_json tests/test_kwin_json.cpp)
+add_test(NAME kwin_json COMMAND test_kwin_json)
 add_executable(cc_replay tools/cc_replay.cpp)
 target_link_libraries(cc_replay PRIVATE swagcommon)
 

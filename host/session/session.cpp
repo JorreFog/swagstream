@@ -54,6 +54,7 @@ Session::Session(const ServerOptions& o, LinuxUdp& sock, const SessionKeys& keys
 
 Session::~Session() {
     stop_stream();
+    kwin_follow(-1);
     if (injector_) injector_->reset_all();
     if (csv_) std::fclose(csv_);
     if (cc_csv_) std::fclose(cc_csv_);
@@ -272,9 +273,27 @@ StreamConfig Session::choose_config(const ClientCaps& c) const {
     return s;
 }
 
+// --kwin-hdr-follow: KWin's HDR off on the plug while the client wants SDR; restored when it wants HDR again or the
+// session ends (want_color -1). Switching is a KWin modeset (~1 s); frames in between go through the HDR->SDR CSC.
+void Session::kwin_follow(int want_color) {
+    if (!o_.kwin_hdr_follow || o_.source != SourceKind::Kms || o_.connector.empty()) return;
+    if (want_color == 1) {
+        if (kwin_hdr_restore_ || kwin_hdr_enabled(o_.connector) != 1) return;
+        if (kwin_set_hdr(o_.connector, false)) {
+            kwin_hdr_restore_ = true;
+            std::fprintf(stderr, "swagstreamd: KWin HDR on %s switched off (client wants SDR)\n", o_.connector.c_str());
+        }
+    } else if (kwin_hdr_restore_) {
+        kwin_hdr_restore_ = false;
+        if (kwin_set_hdr(o_.connector, true))
+            std::fprintf(stderr, "swagstreamd: KWin HDR on %s restored\n", o_.connector.c_str());
+    }
+}
+
 void Session::on_caps(const ClientCaps& c) {
     bool first = !have_caps_;
     int want_color = desired_color(c);
+    kwin_follow(want_color);
     bool volume_changed = c.panel_max_nits != caps_.panel_max_nits || c.panel_max_avg_nits != caps_.panel_max_avg_nits ||
                           c.panel_min_millinits != caps_.panel_min_millinits;
     {
@@ -411,6 +430,8 @@ SourceConfig Session::source_config() const {
     sc.target_max_nits = caps_.panel_max_nits;
     sc.target_avg_nits = caps_.panel_max_avg_nits;
     sc.target_min_nits = float(caps_.panel_min_millinits) / 1000.0f;
+    sc.sdr_white_nits = o_.sdr_white_nits;
+    sc.sdr_knee = o_.sdr_knee;
     return sc;
 }
 
