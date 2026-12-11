@@ -39,8 +39,9 @@ swagstream uses UDP/TCP **9900-9909** (default media 9900, discovery 9901). Vibe
 ## Milestones
 - **M1 "first light":** host captures the plug, encodes HEVC, sends over our protocol; Android decodes and shows it at
   1080p120 on the Odin; per-stage latency stats on both sides; gamepad input back to the host (uinput).
+  **HDR10 is part of M1 (owner, 2026-12-11)** and M1 is not done until the HDR test plan in docs/design/HDR.md passes.
 - **M2 "beat them":** ACK reference selection, congestion control + adaptive FEC, phase alignment, audio, HDR10,
-  the latency harness producing comparison numbers vs Vibepollo+Artemis on the same machine/device.
+  (HDR already in M1), the latency harness producing comparison numbers vs Vibepollo+Artemis on the same machine/device.
 - **M3:** stripes + front-buffer experiment, Mode B PyroWave, 4:4:4 packing.
 
 ## Ownership (directories)
