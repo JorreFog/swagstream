@@ -138,8 +138,13 @@ public:
         float m = std::max(float(h.max_lum), h.edid_max_lum);
         return m > 0 ? m : 10000.0f;
     }
+    // Client SDR-white anchor (DISPLAY_LUMINANCE): linear gain from the content's reference white to the client's.
+    float hdr_gain() const {
+        const float ref_white = kms && cfg.sdr_white_nits > 0 ? cfg.sdr_white_nits : 203.0f;
+        return display.sdr_white_nits > 0 ? display.sdr_white_nits / ref_white : 1.0f;
+    }
     bool tone_mapping(const capture::HdrInfo& h) const {
-        return cfg.tone_map && display.max_nits > 0 && display.max_nits < content_max(h);
+        return cfg.tone_map && display.max_nits > 0 && display.max_nits < content_max(h) * hdr_gain();
     }
 
     encode::ColorInfo color_for(const capture::HdrInfo& h) const {
@@ -181,6 +186,13 @@ public:
             c.max_cll = uint16_t(peak);  // the EETF output reaches the display peak
             uint32_t avg = d.max_avg_nits > 0 ? uint32_t(d.max_avg_nits + 0.5f) : peak;
             c.max_fall = uint16_t(std::min<uint32_t>(c.max_fall ? c.max_fall : avg, avg));
+        } else if (hdr_gain() != 1.0f && c.has_mastering) {
+            // Anchor without tone-mapping: every pixel is scaled by the gain, so are the light levels (a 1000-nit
+            // source at gain 0.54 peaks at ~542, not 1000). Mastering display volume stays the source's.
+            const float g = hdr_gain();
+            const float peak = std::min(src * g, 10000.0f);
+            c.max_cll = uint16_t(std::min(c.max_cll ? float(c.max_cll) * g : peak, peak) + 0.5f);
+            c.max_fall = uint16_t(std::min(float(c.max_fall) * g, peak) + 0.5f);
         }
         return c;
     }
@@ -222,6 +234,7 @@ public:
             csc_opt.hdr_to_sdr = true;
             csc_opt.sdr_white_nits = cfg.sdr_white_nits > 0 ? cfg.sdr_white_nits : 203.0f;
             csc_opt.sdr_knee = cfg.sdr_knee;
+            csc_opt.sdr_pq_relative = cfg.sdr_inverse == 2 || (cfg.sdr_inverse == 0 && kms);
             csc_opt.src_max_nits = content_max(hdr_state);
             return;
         }
@@ -231,11 +244,9 @@ public:
             csc_opt.hdr_pq = c.transfer == 16;
             // Brightness anchor: the content's reference white -> the client's current SDR-white level. Reference =
             // KWin's SDR brightness for KMS capture (where KWin draws SDR white), 203 nits (BT.2408) otherwise.
-            const float ref_white = kms && cfg.sdr_white_nits > 0 ? cfg.sdr_white_nits : 203.0f;
-            csc_opt.hdr_gain = display.sdr_white_nits > 0 ? display.sdr_white_nits / ref_white : 1.0f;
+            csc_opt.hdr_gain = hdr_gain();
             csc_opt.src_max_nits = content_max(hdr_state);
-            csc_opt.tone_map = csc_opt.hdr_pq && cfg.tone_map && display.max_nits > 0 &&
-                               display.max_nits < csc_opt.src_max_nits * csc_opt.hdr_gain;
+            csc_opt.tone_map = csc_opt.hdr_pq && tone_mapping(hdr_state);
             csc_opt.dst_max_nits = display.max_nits;
             csc_opt.dst_min_nits = display.min_nits;
         }
@@ -263,7 +274,8 @@ public:
                gpu->queue_priority + " | enc=" + enc->describe() + " | " + enc->caps().describe();
         if (csc_opt.hdr_to_sdr) {
             char b[160];
-            snprintf(b, sizeof b, " | hdr->sdr: PQ BT.2020 -> BT.709 g2.2, SDR white %.0f nits, knee %.2f, content max %.0f",
+            snprintf(b, sizeof b, " | hdr->sdr: %s, SDR white %.0f nits, knee %.2f, content max %.0f",
+                     csc_opt.sdr_pq_relative ? "PQ-relative (KWin inverse)" : "PQ BT.2020 -> BT.709 g2.2",
                      csc_opt.sdr_white_nits, csc_opt.sdr_knee, csc_opt.src_max_nits);
             desc += b;
         }

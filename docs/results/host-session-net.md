@@ -285,7 +285,19 @@ Regressions, all PASS:
 - hdr_signalling.sh.
 - ctest: 4 of 4.
 
-Not yet verified on the real plug in HDR (KWin PQ scan-out).
+**Real plug (HDMI-A-1, KWin sdr-brightness 400).** SMPTE bars + moving box from a non-colour-managed mpv. Reference:
+plug in SDR. Then plug HDR on, swag-capbench `--color sdr` (conversion).
+- **KWin's SDR-in-HDR mapping (measured).** PQ code = SDR value × PQ(SDR white), per channel, with no primaries
+  conversion. Ref 0.734 / 0.432 / 0.808 / 0.057 and raw PQ ÷ PQ(white) = 0.736 / 0.433 / 0.810 / 0.056; yellow
+  (0.732, 0.785, 0.017) → (0.736, 0.789, 0). The same with mpv gpu-next with or without the colourspace hint.
+  So the absolute-nits/gamma-2.2 inverse left midtones ~0.26 too dark: 0.734 → 0.473, mean error 58.8/255.
+- **Fix.** `sdr_inverse` = PQ-relative (value = code / PQ(white), knee/clip above) is the default for KMS; the
+  nits inverse stays for the test pattern / `--sdr-inverse nits`.
+- **Result:** converted vs SDR reference, **mean 6.4/255**; greys within 0.3–2.7/255. The worst 18/255 is a 0.078
+  channel that KWin itself scanned out as 0.004. Old relabelled PQ: mean 64.5, worst 86.1.
+- **`--kwin-hdr-follow` live** (swagstreamd KMS on 9928 + an SDR swag-recv): plug HDR enabled → "switched off
+  (client wants SDR)" → disabled during the session (451 frames, 1 key frame through the modeset) → "restored" →
+  enabled after; then set back to off.
 
 ## Live brightness → tone-map retarget (owner eye test blocker 1, protocol side)
 

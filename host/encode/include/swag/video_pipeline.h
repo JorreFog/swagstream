@@ -69,6 +69,9 @@ struct VideoConfig {
     // from knee * white instead of clipping (SDR white then lands below 1.0).
     float sdr_white_nits = 0;
     float sdr_knee = 1.0f;
+    // HDR->SDR inverse: 0 auto (KMS: PQ-relative, matching KWin; test pattern: nits), 1 nits (PQ -> nits /
+    // white -> BT.709 gamma 2.2), 2 PQ-relative (value = PQ code / PQ(white), what KWin does to SDR content).
+    int sdr_inverse = 0;
     // Test pattern only:
     float pattern_noise = 0.0f;            // 0..1 per-pixel noise amplitude (encoder load)
     bool pattern_cursor = false;

@@ -131,6 +131,7 @@ struct CscOptions {
     // BT.2020 -> BT.709 with luminance-preserving desaturation, highlights clipped keeping the hue (or rolled off
     // from sdr_knee * sdr_white up to src_max_nits when sdr_knee < 1). Ignores hdr_pq/tone_map.
     bool hdr_to_sdr = false;
+    bool sdr_pq_relative = false;  // inverse KWin's SDR-in-PQ (code = value x PQ(white)) instead of nits + gamma 2.2
     float sdr_white_nits = 203;
     float sdr_knee = 1.0f;
 };

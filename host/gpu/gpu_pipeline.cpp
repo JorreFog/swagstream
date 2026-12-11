@@ -496,6 +496,10 @@ bool CscPass::convert(ImportedImage& src, const CscOverlay* ovl, int n_ovl, int 
         pc.sdr_white = std::max(opt.sdr_white_nits, 1.0f);
         pc.sdr_knee = opt.sdr_knee;
         pc.src_max_pq = std::max(opt.src_max_nits, 1.0f) / pc.sdr_white;  // shader: highlight range in SDR-white units
+        if (opt.sdr_pq_relative && !src.linear_fp16) {
+            pc.flags |= 256u;
+            pc.src_max_pq = pq_encode(std::max(opt.src_max_nits, 1.0f)) / pq_encode(pc.sdr_white);
+        }
     }
     pc.n_ovl = uint32_t(n_ovl);
     for (int i = 0; i < n_ovl; i++) {

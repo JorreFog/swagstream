@@ -10,6 +10,7 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include "../net/udp_linux.h"
@@ -153,10 +154,11 @@ private:
 };
 
 #ifdef SWAG_HAVE_ENCODE
-// VideoPipeline::shift_phase(int64_t ns) is proposed to host-capture-encode (BOARD); used when it exists.
+// VideoPipeline::shift_phase(int64_t ns) returns false where the frame clock can't move (KMS: the plug's vblank).
 template <class P>
 bool pipeline_shift_phase(P& p, int64_t ns) {
     if constexpr (requires { p.shift_phase(ns); }) {
+        if constexpr (std::is_same_v<decltype(p.shift_phase(ns)), bool>) return p.shift_phase(ns);
         p.shift_phase(ns);
         return true;
     } else {

@@ -55,7 +55,7 @@ void usage() {
             "  [--poll-hz HZ] [--connector NAME] [--ref optimistic|acked] [--out FILE] [--csv FILE]\n"
             "  [--loss FIRST:COUNT[:EVERY]] [--lossy-out FILE] [--aq] [--vbv FRAMES] [--size WxH] [--color auto|sdr|hdr] [--cursor]\n"
             "  [--display MAX[:AVG[:MIN[:SDRWHITE]]]] [--display-at FRAME] [--display-live-at FRAME] [--color-at FRAME:MODE] [--phase-at FRAME:US] [--content-max NITS] [--no-tonemap]\n"
-            "  [--pattern-hdr] [--sdr-white NITS] [--sdr-knee K]   (PQ pattern into an SDR stream: HDR->SDR test)\n");
+            "  [--pattern-hdr] [--sdr-white NITS] [--sdr-knee K] [--sdr-inverse auto|nits|pq]   (PQ pattern into an SDR stream: HDR->SDR test)\n");
 }
 }  // namespace
 
@@ -92,6 +92,10 @@ int main(int argc, char** argv) {
         else if (a == "--pattern-hdr") cfg.pattern_hdr = true;
         else if (a == "--sdr-white") cfg.sdr_white_nits = std::stof(next());
         else if (a == "--sdr-knee") cfg.sdr_knee = std::stof(next());
+        else if (a == "--sdr-inverse") {
+            std::string m = next();
+            cfg.sdr_inverse = m == "nits" ? 1 : m == "pq" ? 2 : 0;
+        }
         else if (a == "--bitrate") cfg.bitrate_kbps = uint32_t(atoi(next()));
         else if (a == "--preset") cfg.preset = atoi(next());
         else if (a == "--split") cfg.split_mode = atoi(next());

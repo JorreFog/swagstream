@@ -20,7 +20,8 @@ layout(push_constant) uniform PC {
                         // bit4: BT.2390 EETF tone-map of PQ input from [0, src_max] to [dst_min, dst_max],
                         // bit5: output is PQ (overlays are converted from sRGB at 203 nits),
                         // bit6: HDR -> SDR: input is PQ BT.2020 (or scRGB if bit1) -> BT.709 gamma 2.2, sdr_white = 1.0,
-                        // bit7: HDR out: linear-light gain sdr_white (client SDR-white anchor) before bit4's tone-map
+                        // bit7: HDR out: linear-light gain sdr_white (client SDR-white anchor) before bit4's tone-map,
+                        // bit8 (with bit6): PQ-relative inverse: SDR = PQ code / PQ(sdr_white), per channel (KWin)
     float kr, kb;       // matrix: BT.709 = 0.2126, 0.0722; BT.2020nc = 0.2627, 0.0593
     float src_max_pq;   // PQ code of the content's max luminance (mastering max or 10000 nits)
     float dst_max_pq;   // PQ code of the client display's max luminance
@@ -97,6 +98,23 @@ vec3 blend_overlays(vec3 c, vec2 sp) {
 // outside BT.709 are desaturated towards their own luminance; light above SDR white is clipped keeping the hue
 // (or rolled off from sdr_knee when that is < 1).
 vec3 hdr_to_sdr(vec3 c) {
+    if ((pc.flags & 256u) != 0u) {
+        // KWin (measured on the plug, sdr-brightness 400): SDR content is scanned out as PQ code = value x
+        // PQ(SDR white), per channel and without a primaries conversion, so this inverts it exactly. Light above
+        // SDR white (real HDR content) clips keeping the hue, or rolls off from sdr_knee.
+        vec3 v = max(c, vec3(0.0)) / lin_to_pq(vec3(pc.sdr_white / 10000.0)).x;
+        float m = max(max(v.r, v.g), v.b);
+        float k = pc.sdr_knee;
+        if (m > k) {
+            float mt = 1.0;
+            if (k < 1.0) {
+                float e = m - k, emax = max(pc.src_max_pq - k, 1e-3);  // src_max_pq = PQ(src_max) / PQ(white) here
+                mt = k + (1.0 - k) * (e / (e + (1.0 - k))) * ((emax + (1.0 - k)) / emax);
+            }
+            v *= min(mt, 1.0) / m;
+        }
+        return clamp(v, 0.0, 1.0);
+    }
     vec3 l;
     if ((pc.flags & 2u) != 0u) {
         l = max(c, vec3(0.0)) * (pc.scrgb_nits / pc.sdr_white);  // scRGB: already BT.709 primaries
