@@ -58,8 +58,11 @@ frames=963 torn(top!=bottom)=0 step histogram={-1199: 1, 1: 961}     (-1199 = th
   gives the complete, newest frame.
 - `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` (read) returned an already-signalled fence every time (0 waits). The code
   still imports a pending fence as a Vulkan wait semaphore if one ever shows up.
-- Caveat: mpv's fullscreen frame was direct-scanout (AB30). A composited desktop and a GPU-bound game still
-  need the same check (todo; also the 240 Hz plug mode).
+- Composited (mpv moved into a 1280x720 window over the desktop by a KWin script): 721 frames, **0 torn**,
+  one +2 step that our credit limiter caused (fixed: limiter now only acts when the plug is faster than the stream).
+- **Plug at 240 Hz** (kscreen-doctor mode 1920x1080@240, restored to 120 afterwards):
+  - 120 fps clip: commits jitter 4.2-12.5 ms; with the fixed limiter 722 frames, 119.9 fps, 0 drops, 0 torn, all +1.
+  - 240 fps clip: 480 commits/s, limiter passes 120.2 fps, histogram {+2: 600}, 0 torn, total 0.81 ms p50.
 
 ## 3. Per-stage times
 
@@ -146,11 +149,30 @@ if no received frame ever predicted from a lost one.
   Fix (in the code): always `nvEncInvalidateRefFrames` the lost range, also in LTR mode.
 - AckedOnly with 4 LTR slots: recovers while the newest acked frame is <= 4 frames old.
 
-## 5. Not yet measured / next
+## 5. Q7: latency under a GPU-bound load (no privileges)
+
+`swag-gpuburn SECONDS ITERS` (host/gpu/swag_gpuburn.cpp) keeps the graphics queue busy with back-to-back
+compute submissions of a fixed length, like a GPU-bound game. Pattern + 0.3 noise, HEVC P1 split=2, 1080p120;
+our CSC runs on the async-compute family at default priority (HIGH/REALTIME refused without CAP_SYS_NICE):
+
+| Load | fds -> CSC done p50 / p99 | encode p50 / p99 | total p50 / p99 |
+|---|---|---|---|
+| idle GPU | 0.045 / 0.056 | 0.722 / 0.972 | 0.772 / 0.821 |
+| 0.96 ms submissions | 1.044 / 1.052 | 1.664 / 1.875 | 2.709 / 2.923 |
+| 2.70 ms submissions | 1.320 / 1.356 | 1.932 / 2.002 | 2.432 / 3.305 |
+| 10.3 ms submissions | 1.656 / 2.193 | 2.272 / 2.694 | 3.916 / 4.606 |
+
+- The CSC pass is still 0.011 ms of GPU time; the ~1-1.7 ms is waiting for a GPU timeslice (~1 ms granularity).
+- NVENC itself is a separate engine, yet encode also grows by ~1.5 ms under load, with split on or off and for
+  AV1 too: the driver does part of the CUDA-input work on the graphics engine. A greatest-priority CUDA stream via
+  `nvEncSetIOCudaStreams` (priority -5) changed nothing (2.272 vs 2.273 ms p50).
+- Next lever: Vulkan global priority HIGH/REALTIME (needs CAP_SYS_NICE on the host binary) -> owner request.
+  Every existing host has this cost too (all do GL/Vulkan CSC + CUDA NVENC at default priority).
+
+## 6. Not yet measured / next
 
 - vblank=1 (after the owner's reboot): measure commit-poll vs vblank timestamps (true trigger delay).
 - Plug at 240 Hz with the credit limiter at 120 fps; VRR on the plug (EDID rewritten, needs replug/reboot).
-- Q7 GPU priority: Vulkan global priority HIGH/REALTIME is refused (VK_ERROR_NOT_PERMITTED_KHR, needs
-  CAP_SYS_NICE); measure CSC latency under a GPU-bound load before asking for it.
+- Q7 with HIGH/REALTIME queue priority (needs CAP_SYS_NICE, see §5).
 - Composited desktop + real game capture check (overlay planes, cursor plane are not composited yet).
 - HDR10 (BT.2020 PQ, P010 + metadata).

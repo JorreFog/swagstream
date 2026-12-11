@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <atomic>
 #include <cmath>
 #include <deque>
@@ -92,6 +93,7 @@ public:
         ec.slices = cfg.slices;
         ec.subframe = cfg.subframe_readback;
         ec.spatial_aq = cfg.spatial_aq;
+        ec.cuda_stream_priority = getenv("SWAG_NO_CUDA_PRIO") == nullptr;
         ec.use_ltr = cfg.ref_policy == RefPolicy::AckedOnly;
         if (ec.use_ltr) {
             ec.ltr_frames = 4;  // LTR slots in rotation; DPB must hold them plus short-term refs

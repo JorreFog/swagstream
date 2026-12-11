@@ -35,6 +35,7 @@ struct NvencConfig {
     int slices = 4;
     bool subframe = false;
     bool spatial_aq = false;
+    bool cuda_stream_priority = true;  // run NVENC's CUDA-side work on a greatest-priority CUDA stream
     bool use_ltr = false;   // LTR per-picture mode (AckedOnly policy / explicit ref selection)
     int ltr_frames = 0;     // 0 = max supported
     int dpb_frames = 6;     // maxNumRefFramesInDPB (reference window for invalidation)
@@ -97,6 +98,8 @@ private:
     NV_ENC_OUTPUT_PTR bitstream_ = nullptr;
     NV_ENC_BUFFER_FORMAT buf_fmt_ = NV_ENC_BUFFER_FORMAT_NV12;
     std::vector<uint32_t> slice_offsets_buf_;
+    CUstream io_stream_ = nullptr;
+    std::string stream_note_;
 };
 
 }  // namespace swag::encode

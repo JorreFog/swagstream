@@ -244,6 +244,17 @@ bool NvencEncoder::init(const std::vector<gpu::EncoderSurface>& surfaces, std::s
         }
         inputs_.push_back({r.registeredResource, sf.pitch});
     }
+    if (cfg_.cuda_stream_priority) {
+        int least = 0, greatest = 0;
+        g_.cu->cuCtxGetStreamPriorityRange(&least, &greatest);
+        CUresult cr = g_.cu->cuStreamCreateWithPriority(&io_stream_, 0x1 /* CU_STREAM_NON_BLOCKING */, greatest);
+        if (cr == CUDA_SUCCESS) {
+            s = api_.nvEncSetIOCudaStreams(enc_, reinterpret_cast<NV_ENC_CUSTREAM_PTR>(&io_stream_),
+                                           reinterpret_cast<NV_ENC_CUSTREAM_PTR>(&io_stream_));
+            stream_note_ = s == NV_ENC_SUCCESS ? " io-stream-prio=" + std::to_string(greatest)
+                                               : " io-stream FAILED " + st(s);
+        }
+    }
     NV_ENC_CREATE_BITSTREAM_BUFFER bb{};
     bb.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
     s = api_.nvEncCreateBitstreamBuffer(enc_, &bb);
@@ -260,6 +271,7 @@ NvencEncoder::~NvencEncoder() {
     if (!enc_) return;
     gpu::GpuContext::CuScope scope(g_);
     if (bitstream_) api_.nvEncDestroyBitstreamBuffer(enc_, bitstream_);
+    if (io_stream_) g_.cu->cuStreamDestroy(io_stream_);
     for (auto& in : inputs_) api_.nvEncUnregisterResource(enc_, in.reg);
     api_.nvEncDestroyEncoder(enc_);
 }
@@ -410,7 +422,7 @@ std::string NvencEncoder::describe() const {
              cfg_.codec == VideoCodec::AV1 ? "AV1" : cfg_.codec == VideoCodec::H264 ? "H264" : "HEVC",
              cfg_.ten_bit ? "10-bit" : "8-bit", cfg_.preset, cfg_.bitrate_kbps, cfg_.vbv_frames, int(init_.splitEncodeMode),
              cfg_.slices, cfg_.subframe ? 1 : 0, cfg_.ltr_frames, cfg_.dpb_frames);
-    return b;
+    return b + stream_note_;
 }
 
 }  // namespace swag::encode
