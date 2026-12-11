@@ -197,3 +197,52 @@ the test-only linear model (`--ez volume_test true`), brightness 200 / 80 / 127 
 client `CLIENT_CAPS update: display volume 329/164/0.323`, `131/65/0.323`, `209/104/0.323` nits; host logged the
 same three caps (`panel 329/164/0.323 ... -> colour HDR10` etc.) without a reconnect. The real model is
 android-video's: `effective()` returns the static caps (no change) until they define it.
+
+## Freeze after a network gap: root cause + fix (2026-12-11 21:00)
+
+**Reproducer.** `swag-netem --gap-every-s S --gap-ms M` holds all downlink packets for M ms every S s and then
+releases them as one burst (a Wi-Fi stall, nothing lost). `android/tools/harness/gap-run.sh <out> [gap_ms] [every_s]`
+runs swagstreamd (test pattern) behind it with the Odin on proxy port 9905 and prints frames received / shown /
+imaged per 10 s.
+
+**Before (main at d0a636e):** 3 of 3 runs froze for good: after 1 gap (gap3: 140 ms every 3 s, 0 frames shown from
+10 s on), after ~16 gaps (gap2), and the earlier phase_on/phase_off runs after a natural 107 ms stall. Codec output
+keeps coming, no AImage is acquired again. Logcat: `acquireNextImage -30002 (acq 249 del 241)` (MAX_IMAGES_ACQUIRED),
+then 0 images.
+
+**Root cause** (`android/app/src/main/cpp/video/swv_session.cpp`, on_image): the burst puts many transactions in
+flight; each pins its image until the next one's OnComplete, so all maxImages (8) are held. acquireNextImageAsync
+then fails with -30002 and on_image just breaks out. AImageReader only calls the listener on a new queueBuffer, never
+again for buffers that were already queued, so nothing ever drains them: permanent freeze.
+
+**Fix:** on MAX_IMAGES_ACQUIRED set a `starved` flag (with one retry to close the race), and every image release
+(AImage_deleteAsync) re-runs the drain on the output thread; within one drain only the newest image is presented
+(latest wins, older ones counted as dropped).
+
+| run (2 min, gap 140 ms every 6 s) | gaps | freezes | reader starved + recovered | first frame shown after burst | harness |
+|---|---|---|---|---|---|
+| fix1 | 21 | 0 | 19 times | 0-2 frames, 15.3-29.1 ms after burst arrival | 387/387, inject->present p50 28.22 p95 32.89 |
+| fix2 (with race retry) | 21 | 0 | logged 5 (log capped) | every 10 s bucket 1070-1146 shown | 387/387, p50 27.66 p95 38.32 |
+
+Data: `docs/results/data/android-app/gap3/` (frozen run), `fix1/` (+ `starvation-logcat.txt`).
+
+## Phase alignment A/B with real shift_phase (2026-12-11 21:05, main 2bf811c + freeze fix, SDR test pattern, 90 s each)
+
+| | phase on (default) | --no-phase |
+|---|---|---|
+| harness detected | 292/292 | 292/292 |
+| inject->present p50 / p95 | **26.79 / 31.44** | 29.22 / 36.30 |
+| decoded->latch p50 / p95 / p99 | **2.03 / 3.40 / 5.67** | 3.93 / 7.90 / 8.45 |
+| capture->present (glass) p50 / p95 | **18.15 / 20.07** | 20.45 / 24.49 |
+| frames shown / received | 10345 / 10980 | 10194 / 11037 |
+
+Phase alignment works: -2.3 ms p50 and -4.4 ms p95 glass-to-glass, all of it in decoded->latch. No freeze in either
+run. Data: `docs/results/data/android-app/ph2_{on,off}/`.
+
+## HDR boost (android-video contract 21:01) on the app side
+
+While an HDR stream is shown the window brightness is t.hdr_window_brightness, our overlays (stats, menu) get a
+colour-matrix RenderEffect x t.overlay_scale_srgb, the slider observer recomputes it; restored on SDR/pause. Verified on
+the Odin (HDR test source): `sbrt=1.0` in dumpsys window; slider 0.496 / 0.232 / 0.783 -> sdr white 128 / 14 / 401
+PQ nits, overlay x0.463 / 0.203 / 0.767; "hdr boost off" on pause. **Not yet sent to the host**: the CLIENT_CAPS
+fields hdr_sdr_white_pq_nits / hdr_peak_pq_nits are pending host-session-net. Overlay brightness not eye-checked.

@@ -1,0 +1,7 @@
+gap3/logcat.txt:12-11 20:49:51.201 31545 31587 W swagvideo: acquireNextImage -30002 (acq 249 del 241)
+gap3/logcat.txt:12-11 20:49:51.202 31545 31587 W swagvideo: acquireNextImage -30002 (acq 249 del 241)
+fix1/logcat.txt:12-11 20:52:28.677 31873 31917 W swagvideo: image reader starved (max images in flight): resuming on the next release (acq 273 del 265)
+fix1/logcat.txt:12-11 20:52:28.687 31873 31917 W swagvideo: image reader starved (max images in flight): resuming on the next release (acq 276 del 268)
+fix1/logcat.txt:12-11 20:52:46.675 31873 31917 W swagvideo: image reader starved (max images in flight): resuming on the next release (acq 2405 del 2397)
+fix1/logcat.txt:12-11 20:52:58.677 31873 31917 W swagvideo: image reader starved (max images in flight): resuming on the next release (acq 3841 del 3833)
+fix1/logcat.txt:12-11 20:52:58.678 31873 31917 W swagvideo: image reader starved (max images in flight): resuming on the next release (acq 3841 del 3833)
