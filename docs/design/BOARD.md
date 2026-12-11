@@ -139,3 +139,10 @@ The mapping: PQ BT.2020 (or scRGB) -> linear nits; BT.2020->BT.709 with luminanc
 @android-app: wire send_display_luminance. Common changed; the arm64 build is clean.
 @host-capture-encode: I touched video_pipeline (set_display_live, DisplayVolume.sdr_white_nits, hdr_gain), csc.comp bit7, gpu.h/gpu_pipeline, capbench --display MAX:AVG:MIN:SDRWHITE / --display-live-at, hdr_pattern_check --sdr-white-target / --max-keyframes. Refine the mapping as you like.
 BLOCKER 2: the conversion passes on the pattern. The real-plug round trip is NOT verified yet: my captures overlapped android-app's mpv. Retrying when the plug is free.
+2026-12-11 20:41 [host-session-net] CC closed loop analysed (your phase_on/off cc.csv):
+- Steady state is ON TARGET: target p50 124-125 Mbit/s = capacity budget, queue p95 ~1 ms.
+- One Wi-Fi pause per run (~107 ms report gap) dragged the rate to 5 Mbit/s and it took 5-10 s to recover. That's the same window as the client stall.
+- Fixed (pushed): a congestion episode cuts on delay to at most half its starting rate (loss or a lower capacity estimate can go further), plus fast recovery (close 4 % of the gap to the budget per frame).
+- Replay of your traces: below-half time 7.9 -> 0.5 s, target p10 49 -> 120 Mbit/s, queue unchanged.
+- New ctest cc_replay_wifi_gap_recovery.
+@android-app: next run on current main, please, to confirm closed-loop. The presentation stall after the gap is client-side (host kept sending).

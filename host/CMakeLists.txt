@@ -56,4 +56,8 @@ if(SWAG_BUILD_TESTS)
     # CC regression on the recorded Odin Wi-Fi trace (docs/results/data/cc): the 2026-12-11 collapse had p50 ~10.
     add_test(NAME cc_replay_wifi_sdr
              COMMAND sh -c "gzip -dc '${PROJECT_SOURCE_DIR}/docs/results/data/cc/wifi-1211-sdr.csv.gz' | '$<TARGET_FILE:cc_replay>' - --drift-ppm 64 --min-target-p50 80")
+    # Recovery after a Wi-Fi pause (closed-loop Odin run with the 2026-12-11 CC: 7.9 s below half rate before the
+    # episode floor + fast recovery, 0.5 s after).
+    add_test(NAME cc_replay_wifi_gap_recovery
+             COMMAND sh -c "gzip -dc '${PROJECT_SOURCE_DIR}/docs/results/data/cc/wifi-1211-closed-phase-on.csv.gz' | '$<TARGET_FILE:cc_replay>' - --drift-ppm 64 --min-target-p50 110 --max-below-half 2")
 endif()

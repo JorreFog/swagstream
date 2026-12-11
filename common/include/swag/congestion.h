@@ -64,6 +64,7 @@ private:
     int64_t t_us_ = 0;
     double drift_ = 0;
     int since_cut_ = 1000;
+    double episode_start_ = 0;  // rate when the current congestion episode began
     std::deque<double> qhist_, raw_;
     struct CSample { uint32_t at; double bps; };
     std::deque<CSample> csamples_;

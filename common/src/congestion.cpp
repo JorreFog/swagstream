@@ -128,28 +128,37 @@ void SftCc::on_train(const TrainReport& t) {
     double cap = double(cfg_.max_kbps) * 1000;
     if (cest_bps_ > 0) cap = std::min(cap, cest_bps_ * cfg_.airtime_budget);
 
-    // Per-frame steps (one report per frame, 120/s): +0.5 % per frame (~1.8x/s) while clear, -2 % per frame
-    // above the queue target, -15 % (or straight to the capacity budget) on congestion at most every 2 frames.
+    // Per-frame steps (one report per frame, 120/s). Cuts on delay: -15 % (or straight to the capacity budget)
+    // at most every 2 frames, but one congestion episode (cuts less than 200 ms apart) may not go below half the
+    // rate it started at, unless the capacity estimate itself is lower (stretched trains) or there is loss.
+    // Without that floor a Wi-Fi pause (Odin runs: ~107 ms report gap, capacity estimate unchanged at ~280
+    // Mbit/s) compounded the cuts down to the 5 Mbit/s minimum, because the frames still in flight keep
+    // reporting the old backlog. Recovery: while the queue is clear, close 4 % of the gap to the capacity budget
+    // per frame (~0.2 s time constant) or +0.5 %, whichever is larger.
     ++since_cut_;
+    const double budget = std::min(cap, double(cfg_.max_kbps) * 1000);
+    auto cut = [&](double to, bool hard) {
+        if (since_cut_ < 2) return;
+        if (since_cut_ >= 24) episode_start_ = rate_bps_;  // new congestion episode
+        double floor = hard ? 0.0 : std::min(0.5 * episode_start_, cest_bps_ > 0 ? 0.9 * cest_bps_ * cfg_.airtime_budget : 0.0);
+        if (!hard && cest_bps_ <= 0) floor = 0.5 * episode_start_;
+        rate_bps_ = std::max(std::min(rate_bps_, to), std::min(floor, rate_bps_));
+        since_cut_ = 0;
+    };
     if (loss_recent_ && trend_ > 20) {
-        if (since_cut_ >= 2) {
-            rate_bps_ = std::min(rate_bps_ * 0.85, cest_bps_ > 0 ? 0.7 * cest_bps_ * cfg_.airtime_budget : rate_bps_);
-            since_cut_ = 0;
-        }
+        cut(std::min(rate_bps_ * 0.85, cest_bps_ > 0 ? 0.7 * cest_bps_ * cfg_.airtime_budget : rate_bps_), true);
         last_ = Action::Congested;
     } else if (qd_ > 2 * cfg_.qd_target_us) {
-        if (since_cut_ >= 2) {
-            // A standing queue: go below what the link delivered (stretched-train capacity estimate) at once.
-            double safe = cest_bps_ > 0 ? 0.9 * cest_bps_ * cfg_.airtime_budget : rate_bps_;
-            rate_bps_ = std::min(rate_bps_ * 0.85, safe);
-            since_cut_ = 0;
-        }
+        // A standing queue: go below what the link delivered (stretched-train capacity estimate) at once.
+        cut(std::min(rate_bps_ * 0.85, cest_bps_ > 0 ? 0.9 * cest_bps_ * cfg_.airtime_budget : rate_bps_), false);
         last_ = Action::Congested;
     } else if (qd_ > cfg_.qd_target_us || trend_ > 50) {
         rate_bps_ *= 0.98;
         last_ = Action::Decrease;
     } else if (bur < cfg_.airtime_budget && trend_ < 20) {
-        rate_bps_ *= 1.005;
+        double up = rate_bps_ * 0.005;
+        if (qd_ < cfg_.qd_target_us / 2 && rate_bps_ < budget) up = std::max(up, 0.04 * (budget - rate_bps_));
+        rate_bps_ += up;
         last_ = Action::Increase;
     } else {
         last_ = Action::Hold;

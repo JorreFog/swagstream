@@ -217,6 +217,38 @@ Status by source:
 - ctest `cc_replay_wifi_sdr` requires a replayed target p50 of at least 80 Mbit/s. It fails on the old controller
   and passes on the new one (114.1).
 
+## Closed-loop Wi-Fi run (android-app, 60 s x 2, CC from 21b068e + pacing floor)
+
+Traces: `docs/results/data/cc/wifi-1211-closed-phase-{on,off}.csv.gz` (copies of android-app's data).
+
+**Steady state meets the goal.** Per 5 s window:
+- target p50 122–125 Mbit/s, which equals the capacity budget (0.45 × 278 = 125);
+- queue-delay p50 0.5–0.8 ms, p95 0.8–1.1 ms (goal: under 3 ms);
+- FEC 5 %, no loss.
+
+**Weak spot: one Wi-Fi pause per run.** Reports stopped for up to ~107 ms, queue-delay p95 rose to 13 ms, and the
+cuts every 2 frames compounded down to 5 Mbit/s. The capacity estimate stayed at ~280 the whole time, so the link
+had not slowed. At +0.5 % per frame the rate then needed 5–10 s to climb back (7.3 / 7.9 s below half rate).
+
+**Fix.**
+- One congestion episode may cut on delay only to half its starting rate. Loss, or a lower capacity estimate, can
+  still push it further.
+- While the queue is clear, the rate closes 4 % of the gap to the budget per frame.
+
+**Result.**
+
+| trace (replay) | before: target p10 / below-half | after: target p10 / below-half | queue p95-ish (p90) |
+|---|---|---|---|
+| closed phase on | 49.4 / 7.9 s | 120.5 / 0.5 s | 833 µs, unchanged |
+| closed phase off | 56.9 / 7.3 s | 117.6 / 0.4 s | 761 µs, unchanged |
+| open SDR | 61.8 / 5.5 s | 106.5 / 0.3 s | 970 µs |
+
+Simulation: 300 Mbit/s link → mean rate 128 Mbit/s, queue 0. Drop to 100 Mbit/s → 45 Mbit/s, queue p95 3.9 ms
+(bound 5 ms). The new ctest `cc_replay_wifi_gap_recovery` requires ≤ 2 s below half rate.
+
+The client presentation stall that android-app reported (decoder output never latched again after the gap)
+belongs to the client video path. The host kept sending.
+
 ## HDR source -> SDR stream (owner eye test blocker 2)
 
 **What it does.** When KWin scans out PQ but the stream is SDR (client HDR off, or 8-bit), the CSC pass converts

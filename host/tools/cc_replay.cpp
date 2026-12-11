@@ -2,7 +2,7 @@
 // decisions it would have made. Open-loop: the recorded trains were shaped by the controller that ran live, so
 // pacing effects (e.g. the pacing <-> C_est lock-in) are not reproduced; delay and loss behaviour are.
 //
-//   cc_replay TRACE.csv|- [--drift-ppm N] [--min-target-p50 MBIT]
+//   cc_replay TRACE.csv|- [--drift-ppm N] [--min-target-p50 MBIT] [--max-below-half SECONDS]
 //
 // --drift-ppm emulates the client's 20 Hz uplink clock pings with that clock drift (the Odin <-> PC value is 64).
 // --min-target-p50 makes it a regression check: exit 1 if the replayed target p50 is below MBIT Mbit/s.
@@ -22,14 +22,15 @@ using namespace swag;
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::fprintf(stderr, "usage: cc_replay TRACE.csv|- [--drift-ppm N] [--min-target-p50 MBIT]\n");
+        std::fprintf(stderr, "usage: cc_replay TRACE.csv|- [--drift-ppm N] [--min-target-p50 MBIT] [--max-below-half S]\n");
         return 2;
     }
-    double drift_ppm = 0, min_p50 = -1;
+    double drift_ppm = 0, min_p50 = -1, max_below = -1;
     for (int i = 2; i + 1 < argc; i += 2) {
         std::string a = argv[i];
         if (a == "--drift-ppm") drift_ppm = std::atof(argv[i + 1]);
         else if (a == "--min-target-p50") min_p50 = std::atof(argv[i + 1]);
+        else if (a == "--max-below-half") max_below = std::atof(argv[i + 1]);
         else {
             std::fprintf(stderr, "cc_replay: unknown option %s\n", a.c_str());
             return 2;
@@ -89,12 +90,20 @@ int main(int argc, char** argv) {
         return a[size_t(p * double(a.size() - 1))];
     };
     const double p50 = pct(rates, .5);
+    // Recovery: time (s, at one report per frame of 120 fps) the target spent below half its p90.
+    const double half = pct(rates, .9) / 2;
+    double below_s = 0;
+    for (double r : rates) below_s += r < half ? 1.0 / 120 : 0;
     std::printf("%zu reports | hold %d inc %d dec %d cong %d | qd p50 %.0f p90 %.0f p99 %.0f us | "
-                "target p10 %.1f p50 %.1f p90 %.1f Mbit/s, final %.1f | drift est %.1f ppm\n",
+                "target p10 %.1f p50 %.1f p90 %.1f Mbit/s, final %.1f, %.1f s below half | drift est %.1f ppm\n",
                 rates.size(), acts[0], acts[1], acts[2], acts[3], pct(qds, .5), pct(qds, .9), pct(qds, .99),
-                pct(rates, .1), p50, pct(rates, .9), rates.back(), cc.drift_ppm());
+                pct(rates, .1), p50, pct(rates, .9), rates.back(), below_s, cc.drift_ppm());
     if (min_p50 >= 0 && p50 < min_p50) {
         std::printf("FAIL: target p50 %.1f < %.1f Mbit/s\n", p50, min_p50);
+        return 1;
+    }
+    if (max_below >= 0 && below_s > max_below) {
+        std::printf("FAIL: %.1f s below half rate > %.1f s\n", below_s, max_below);
         return 1;
     }
     return 0;
