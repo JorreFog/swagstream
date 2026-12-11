@@ -30,6 +30,7 @@ struct HdrInfo {
     uint16_t max_lum = 0;    // cd/m2
     uint16_t min_lum = 0;    // 0.0001 cd/m2
     uint16_t max_cll = 0, max_fall = 0;
+    float edid_max_lum = 0;  // sink EDID peak: what KWin tone-maps to (scan-out can exceed max_lum)
     bool operator==(const HdrInfo&) const = default;
 };
 

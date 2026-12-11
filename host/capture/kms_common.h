@@ -64,6 +64,9 @@ typedef struct swag_kms_hdr_state {
     uint16_t max_lum;   // cd/m2
     uint16_t min_lum;   // 0.0001 cd/m2
     uint16_t max_cll, max_fall; // cd/m2
+    // Sink's EDID HDR static metadata block (CTA-861.3): what the compositor tone-maps to, so the real
+    // upper bound of the scan-out content (KWin's HDR_OUTPUT_METADATA max can be lower than the pixels).
+    float edid_max_lum, edid_max_avg, edid_min_lum; // cd/m2, 0 = not advertised
 } swag_kms_hdr_state;
 
 // Read the connector's Colorspace + HDR_OUTPUT_METADATA (unprivileged). 0 = ok.

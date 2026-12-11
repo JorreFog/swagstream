@@ -309,6 +309,7 @@ HdrInfo KmsCapture::hdr() const {
     h.min_lum = st.min_lum;
     h.max_cll = st.max_cll;
     h.max_fall = st.max_fall;
+    h.edid_max_lum = st.edid_max_lum;
     return h;
 }
 

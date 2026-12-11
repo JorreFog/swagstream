@@ -53,7 +53,8 @@ void usage() {
             "usage: swag-capbench [--source pattern|kms] [--seconds S|--frames N] [--codec hevc|av1|h264] [--8bit]\n"
             "  [--bitrate KBPS] [--preset 1..7] [--split MODE] [--slices N] [--subframe] [--noise X] [--fps N]\n"
             "  [--poll-hz HZ] [--connector NAME] [--ref optimistic|acked] [--out FILE] [--csv FILE]\n"
-            "  [--loss FIRST:COUNT[:EVERY]] [--lossy-out FILE] [--aq] [--vbv FRAMES] [--size WxH] [--color auto|sdr|hdr]\n");
+            "  [--loss FIRST:COUNT[:EVERY]] [--lossy-out FILE] [--aq] [--vbv FRAMES] [--size WxH] [--color auto|sdr|hdr]\n"
+            "  [--display MAX[:AVG[:MIN]]] [--display-at FRAME] [--content-max NITS] [--no-tonemap]\n");
 }
 }  // namespace
 
@@ -64,6 +65,7 @@ int main(int argc, char** argv) {
     uint64_t max_frames = 0;
     std::string out_path, csv_path, lossy_path;
     uint64_t loss_first = 0, loss_count = 0, loss_every = 0;
+    uint64_t display_at = 0;  // send --display via set_display() after this many frames (mid-stream change)
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> const char* {
@@ -94,6 +96,14 @@ int main(int argc, char** argv) {
         else if (a == "--lossy-out") lossy_path = next();
         else if (a == "--csv") csv_path = next();
         else if (a == "--aq") cfg.spatial_aq = true;
+        else if (a == "--display") {  // MAX[:AVG[:MIN]] nits of the client display
+            std::string v = next();  // copy
+            float mx = 0, av = 0, mn = 0;
+            sscanf(v.c_str(), "%f:%f:%f", &mx, &av, &mn);
+            cfg.display = {mx, av, mn};
+        } else if (a == "--display-at") display_at = strtoull(next(), nullptr, 10);
+        else if (a == "--content-max") cfg.content_max_nits = float(atof(next()));
+        else if (a == "--no-tonemap") cfg.tone_map = false;
         else if (a == "--color") {
             std::string c = next();
             cfg.color = c == "hdr" ? swag::ColorMode::Hdr : c == "sdr" ? swag::ColorMode::Sdr : swag::ColorMode::Auto;
@@ -122,6 +132,8 @@ int main(int argc, char** argv) {
     signal(SIGTERM, on_sig);
 
     std::string err;
+    swag::DisplayVolume late_display = cfg.display;
+    if (display_at) cfg.display = {};
     auto vp = swag::VideoPipeline::create(cfg, &err);
     if (!vp) {
         fprintf(stderr, "create: %s\n", err.c_str());
@@ -171,6 +183,7 @@ int main(int argc, char** argv) {
             vpp->lost_frames(first, s.frame_id);
         }
         done_frames++;
+        if (display_at && s.frame_id == display_at) vpp->set_display(late_display);
     };
     if (!vp->start(cb, &err)) {
         fprintf(stderr, "start: %s\n", err.c_str());

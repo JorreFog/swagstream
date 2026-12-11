@@ -13,18 +13,69 @@ layout(push_constant) uniform PC {
     uvec2 dst_size;     // encode size (w % 4 == 0, h % 2 == 0)
     uint pitch;         // bytes per row (luma and chroma)
     uint chroma_offset; // byte offset of the UV plane
-    uint flags;         // bit0: P010 (else NV12), bit1: linear input (apply sRGB OETF), bit2: full range
-    float kr, kb;       // matrix: BT.709 = 0.2126, 0.0722
+    uint flags;         // bit0: P010 (else NV12), bit1: linear input (sRGB OETF, or PQ if bit3), bit2: full range,
+                        // bit3: HDR out: linear input is scRGB (BT.709 primaries, 1.0 = scrgb_nits) -> BT.2020 PQ,
+                        // bit4: BT.2390 EETF tone-map of PQ input from [0, src_max] to [dst_min, dst_max]
+    float kr, kb;       // matrix: BT.709 = 0.2126, 0.0722; BT.2020nc = 0.2627, 0.0593
+    float src_max_pq;   // PQ code of the content's max luminance (mastering max or 10000 nits)
+    float dst_max_pq;   // PQ code of the client display's max luminance
+    float dst_min_pq;   // PQ code of the client display's min luminance
+    float scrgb_nits;   // nits of scRGB 1.0 (FP16 input)
 } pc;
+
+// SMPTE ST 2084
+const float m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
+vec3 pq_to_lin(vec3 e) {  // -> nits / 10000
+    vec3 p = pow(max(e, vec3(0.0)), vec3(1.0 / m2));
+    return pow(max(p - c1, vec3(0.0)) / (c2 - c3 * p), vec3(1.0 / m1));
+}
+vec3 lin_to_pq(vec3 y) {
+    vec3 p = pow(max(y, vec3(0.0)), vec3(m1));
+    return pow((c1 + c2 * p) / (1.0 + c3 * p), vec3(m2));
+}
+
+// ITU-R BT.2390-10 EETF on a PQ code value (source black taken as 0).
+float eetf(float e) {
+    float e1 = e / pc.src_max_pq;
+    float maxl = pc.dst_max_pq / pc.src_max_pq;
+    float minl = pc.dst_min_pq / pc.src_max_pq;
+    float ks = 1.5 * maxl - 0.5;
+    float e2 = e1;
+    if (e1 > ks) {
+        float t = (e1 - ks) / (1.0 - ks);
+        float t2 = t * t, t3 = t2 * t;
+        e2 = (2.0 * t3 - 3.0 * t2 + 1.0) * ks + (t3 - 2.0 * t2 + t) * (1.0 - ks) + (-2.0 * t3 + 3.0 * t2) * maxl;
+    }
+    e2 = e2 + minl * pow(max(1.0 - e2, 0.0), 4.0);
+    return e2 * pc.src_max_pq;
+}
+
+// Tone-map on max(R,G,B) and scale linear RGB by the luminance ratio (keeps hue and saturation).
+vec3 tone_map(vec3 c) {
+    float m = max(max(c.r, c.g), c.b);
+    if (m <= 0.0) return c;
+    float mt = eetf(min(m, pc.src_max_pq));
+    vec3 lin = pq_to_lin(c);
+    float ratio = pq_to_lin(vec3(mt)).x / max(pq_to_lin(vec3(m)).x, 1e-12);
+    return lin_to_pq(lin * ratio);
+}
 
 vec3 fetch(ivec2 p) {
     p = clamp(p, ivec2(0), ivec2(pc.dst_size) - 1);
     vec2 uv = (vec2(p) + 0.5) / vec2(pc.dst_size);
     vec3 c = textureLod(src, uv, 0.0).rgb;
     if ((pc.flags & 2u) != 0u) {
-        c = max(c, vec3(0.0));
-        c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+        if ((pc.flags & 8u) != 0u) {
+            const mat3 bt709_to_2020 = mat3(0.6274, 0.0691, 0.0164,   // column-major: columns = R,G,B inputs
+                                            0.3293, 0.9195, 0.0880,
+                                            0.0433, 0.0114, 0.8956);
+            c = lin_to_pq(max(bt709_to_2020 * c, vec3(0.0)) * (pc.scrgb_nits / 10000.0));
+        } else {
+            c = max(c, vec3(0.0));
+            c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+        }
     }
+    if ((pc.flags & 16u) != 0u) c = tone_map(clamp(c, 0.0, 1.0));
     return clamp(c, 0.0, 1.0);
 }
 

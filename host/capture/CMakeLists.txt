@@ -2,6 +2,7 @@
 add_library(swag_kms_common STATIC kms_common.c)
 target_include_directories(swag_kms_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 set_target_properties(swag_kms_common PROPERTIES POSITION_INDEPENDENT_CODE ON C_STANDARD 11)
+target_link_libraries(swag_kms_common PUBLIC m)
 
 add_library(swag_capture STATIC kms_capture.cpp)
 target_include_directories(swag_capture PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

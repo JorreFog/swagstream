@@ -57,6 +57,8 @@ public:
     bool want_idr = false;
     uint32_t want_bitrate = 0;
     uint32_t cur_bitrate = 0;
+    DisplayVolume want_display;
+    bool display_changed = false;
     gpu::CscOptions csc_opt;
     std::atomic<bool> marker{false};
 
@@ -91,18 +93,41 @@ public:
         } else {
             pattern = gpu::TestPattern::create(*gpu, cfg.width, cfg.height, cfg.ten_bit, 3, err);
             if (!pattern) return false;
-            if (cfg.color == ColorMode::Hdr) {  // synthetic: pattern values are taken as PQ code values
+            if (cfg.color == ColorMode::Hdr && cfg.ten_bit) {  // PQ test layout, mastered for 1000 nits BT.2020
+                pattern->set_hdr(true);
                 hdr_state.hdr = true;
                 hdr_state.eotf = 2;
                 hdr_state.bt2020 = true;
+                const uint16_t prim[3][2] = {{35400, 14600}, {8500, 39850}, {6550, 2300}};
+                memcpy(hdr_state.primaries, prim, sizeof prim);
+                hdr_state.white[0] = 15635;
+                hdr_state.white[1] = 16450;
+                hdr_state.max_lum = 1000;
+                hdr_state.min_lum = 50;  // 0.005 nits
+                hdr_state.max_cll = 1000;
+                hdr_state.max_fall = 203;
             }
         }
+        display = cfg.display;
         if (!make_encoder(err)) return false;
         make_desc();
         return true;
     }
 
     capture::HdrInfo hdr_state;
+
+    DisplayVolume display;
+
+    float content_max(const capture::HdrInfo& h) const {
+        if (cfg.content_max_nits > 0) return cfg.content_max_nits;
+        // KWin tone-maps to the sink's EDID peak and its HDR_OUTPUT_METADATA max can be lower than what it
+        // actually scans out (measured: metadata 400, pixels up to ~800 on a 993-nit EDID), so take the larger.
+        float m = std::max(float(h.max_lum), h.edid_max_lum);
+        return m > 0 ? m : 10000.0f;
+    }
+    bool tone_mapping(const capture::HdrInfo& h) const {
+        return cfg.tone_map && display.max_nits > 0 && display.max_nits < content_max(h);
+    }
 
     encode::ColorInfo color_for(const capture::HdrInfo& h) const {
         encode::ColorInfo c;
@@ -119,6 +144,30 @@ public:
             c.min_lum_1e4 = h.min_lum;
             c.max_cll = h.max_cll;
             c.max_fall = h.max_fall;
+        }
+        float src = content_max(h);
+        if (c.has_mastering && src < 65535.0f && c.max_lum_cd < uint32_t(src)) {
+            // KWin's metadata under-reports what it scans out (see content_max): advertise the real bound.
+            c.max_lum_cd = uint32_t(src + 0.5f);
+            c.max_cll = uint16_t(std::max<float>(c.max_cll, src + 0.5f));
+        }
+        if (tone_mapping(h)) {  // the stream now holds content mastered for the client display
+            const DisplayVolume& d = display;
+            uint32_t peak = uint32_t(d.max_nits + 0.5f);
+            if (!c.has_mastering) {  // no source metadata: BT.2020 primaries, D65
+                const uint16_t prim[3][2] = {{35400, 14600}, {8500, 39850}, {6550, 2300}};
+                memcpy(c.primaries, prim, sizeof prim);
+                c.white[0] = 15635;
+                c.white[1] = 16450;
+                c.max_cll = uint16_t(std::min(src, 65535.0f));
+                c.max_fall = 0;
+            }
+            c.has_mastering = true;
+            c.max_lum_cd = peak;
+            c.min_lum_1e4 = std::max<uint32_t>(c.min_lum_1e4, uint32_t(d.min_nits * 10000.0f + 0.5f));
+            c.max_cll = uint16_t(peak);  // the EETF output reaches the display peak
+            uint32_t avg = d.max_avg_nits > 0 ? uint32_t(d.max_avg_nits + 0.5f) : peak;
+            c.max_fall = uint16_t(std::min<uint32_t>(c.max_fall ? c.max_fall : avg, avg));
         }
         return c;
     }
@@ -150,9 +199,14 @@ public:
         enc = encode::NvencEncoder::create(*gpu, ec, surfs, err);
         if (!enc) return false;
         csc_opt = gpu::CscOptions{};
-        if (ec.color.hdr) {  // BT.2020 non-constant-luminance matrix; transfer untouched (PQ/HLG code values)
+        if (ec.color.hdr) {  // BT.2020 non-constant-luminance matrix; PQ passes through (FP16 scRGB -> PQ)
             csc_opt.kr = 0.2627f;
             csc_opt.kb = 0.0593f;
+            csc_opt.hdr_pq = ec.color.transfer == 16;
+            csc_opt.tone_map = csc_opt.hdr_pq && tone_mapping(hdr_state);
+            csc_opt.src_max_nits = content_max(hdr_state);
+            csc_opt.dst_max_nits = display.max_nits;
+            csc_opt.dst_min_nits = display.min_nits;
         }
         need_idr = true;
         return true;
@@ -162,6 +216,13 @@ public:
         desc = "source=" + (kms ? "kms " + kms->describe() : std::string("test-pattern dma-buf")) + " | gpu=" +
                gpu->device_name + " queue=" + (gpu->async_compute ? "async-compute" : "compute") + "/" +
                gpu->queue_priority + " | enc=" + enc->describe() + " | " + enc->caps().describe();
+        if (csc_opt.hdr_pq) {
+            char b[160];
+            snprintf(b, sizeof b, " | hdr: content max %.0f nits, display %.0f/%.0f/%.4f nits, tone-map %s",
+                     csc_opt.src_max_nits, display.max_nits, display.max_avg_nits, display.min_nits,
+                     csc_opt.tone_map ? "BT.2390" : "off");
+            desc += b;
+        }
     }
 
 
@@ -199,6 +260,11 @@ public:
         want_bitrate = kbps;
     }
     void set_marker(bool on) override { marker = on; }
+    void set_display(const DisplayVolume& d) override {
+        std::lock_guard<std::mutex> l(mu);
+        want_display = d;
+        display_changed = true;
+    }
 
     VideoStats stats() const override {
         std::lock_guard<std::mutex> l(mu);
@@ -237,6 +303,23 @@ public:
     // Returns false on a fatal error.
     bool encode_frame(capture::FrameDesc& f, int64_t detect_ns) {
         std::string err;
+        {
+            std::unique_lock<std::mutex> l(mu);
+            if (display_changed) {
+                display_changed = false;
+                bool same = want_display == display;
+                display = want_display;
+                l.unlock();
+                if (!same) {
+                    if (!make_encoder(&err)) {
+                        fprintf(stderr, "swag video: re-create encoder: %s\n", err.c_str());
+                        return false;
+                    }
+                    std::lock_guard<std::mutex> l2(mu);
+                    make_desc();
+                }
+            }
+        }
         gpu::ImportedImage* im = importer->get(f, &err);
         if (!im) {
             fprintf(stderr, "swag video: import: %s\n", err.c_str());

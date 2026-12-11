@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 
 #include "swag/gpu/gpu.h"
 
@@ -237,11 +238,19 @@ ImportedImage* FrameImporter::get(const capture::FrameDesc& f, std::string* err)
 
 // ---------------------------------------------------------------- CscPass
 
+float pq_encode(float nits) {
+    const double m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
+    double y = std::max(0.0, double(nits) / 10000.0);
+    double p = std::pow(y, m1);
+    return float(std::pow((c1 + c2 * p) / (1.0 + c3 * p), m2));
+}
+
 struct CscPush {
     float src_w, src_h;
     uint32_t dst_w, dst_h;
     uint32_t pitch, chroma_offset, flags;
     float kr, kb;
+    float src_max_pq, dst_max_pq, dst_min_pq, scrgb_nits;
 };
 
 std::unique_ptr<CscPass> CscPass::create(GpuContext& g, uint32_t width, uint32_t height, YuvFormat fmt,
@@ -443,6 +452,14 @@ bool CscPass::convert(ImportedImage& src, int si, const CscOptions& opt, CscTimi
     pc.flags = (fmt_ == YuvFormat::P010 ? 1u : 0u) | (src.linear_fp16 ? 2u : 0u) | (opt.full_range ? 4u : 0u);
     pc.kr = opt.kr;
     pc.kb = opt.kb;
+    if (opt.hdr_pq && src.linear_fp16) pc.flags |= 8u;
+    if (opt.hdr_pq && opt.tone_map && opt.dst_max_nits > 0 && opt.dst_max_nits < opt.src_max_nits) {
+        pc.flags |= 16u;
+        pc.src_max_pq = pq_encode(opt.src_max_nits);
+        pc.dst_max_pq = pq_encode(opt.dst_max_nits);
+        pc.dst_min_pq = pq_encode(opt.dst_min_nits);
+    }
+    pc.scrgb_nits = opt.scrgb_nits;
     vkCmdPushConstants(cmd_, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cmd_, (width_ / 4 + 7) / 8, (height_ / 2 + 7) / 8, 1);
     VkImageMemoryBarrier rel = acq;
@@ -691,7 +708,8 @@ bool TestPattern::render(uint64_t n, bool marker, float noise, capture::FrameDes
                          nullptr, 2, pre);
     vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &set_, 0, nullptr);
-    PatternPush pc{width_, height_, uint32_t(n), (marker ? 1u : 0u) | (ten_bit_ ? 0u : 2u) | (noise > 0 ? 8u : 0u),
+    PatternPush pc{width_, height_, uint32_t(n), (marker ? 1u : 0u) | (ten_bit_ ? 0u : 2u) | (noise > 0 ? 8u : 0u) |
+                       (hdr_ && ten_bit_ ? 16u : 0u),
                    noise};
     vkCmdPushConstants(cmd_, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cmd_, (width_ + 15) / 16, (height_ + 15) / 16, 1);

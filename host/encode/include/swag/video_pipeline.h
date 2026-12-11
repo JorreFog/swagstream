@@ -29,6 +29,14 @@ enum class RefPolicy : uint8_t {
 // mastering-display + CLL metadata on key frames; otherwise BT.709 SDR). Changes mid-stream -> new IDR.
 enum class ColorMode : uint8_t { Auto = 0, Sdr = 1, Hdr = 2 };
 
+// Client display colour volume (Android Display.getHdrCapabilities). 0 = unknown -> no host tone mapping.
+struct DisplayVolume {
+    float max_nits = 0;      // peak
+    float max_avg_nits = 0;  // max frame-average
+    float min_nits = 0;
+    bool operator==(const DisplayVolume&) const = default;
+};
+
 struct VideoConfig {
     VideoSource source = VideoSource::Kms;
     std::string connector = "HDMI-A-1";  // Kms source
@@ -46,6 +54,12 @@ struct VideoConfig {
     RefPolicy ref_policy = RefPolicy::Optimistic;
     bool spatial_aq = false;
     ColorMode color = ColorMode::Auto;      // HDR needs ten_bit
+    // HDR tone mapping on the host (BT.2390 EETF in the CSC pass) from the content's max luminance to the
+    // client's display. content_max_nits 0 = max(KWin's HDR_OUTPUT_METADATA max, the plug's EDID peak), 10000
+    // if neither is known.
+    DisplayVolume display;
+    bool tone_map = true;
+    float content_max_nits = 0;
     // Test pattern only:
     float pattern_noise = 0.0f;            // 0..1 per-pixel noise amplitude (encoder load)
 };
@@ -107,6 +121,8 @@ public:
     virtual void set_bitrate(uint32_t kbps) = 0;
     // Test pattern marker square on/off (latency harness: host flips it when the injected input arrives).
     virtual void set_marker(bool on) = 0;
+    // Client display volume changed (or arrived after create): new tone-map target + metadata, next frame is an IDR.
+    virtual void set_display(const DisplayVolume& d) = 0;
 
     virtual VideoStats stats() const = 0;
 };

@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -324,6 +325,28 @@ int swag_kms_can_get_handles(const swag_kms_target *t) {
     return has;
 }
 
+static void parse_edid_hdr(const uint8_t *d, size_t n, swag_kms_hdr_state *out) {
+    for (size_t ext = 1; (ext + 1) * 128 <= n; ext++) {
+        const uint8_t *b = d + ext * 128;
+        if (b[0] != 0x02) continue; // CTA extension
+        uint8_t end = b[2];
+        for (size_t i = 4; i < end && i < 127;) {
+            uint8_t tag = b[i] >> 5, len = b[i] & 31;
+            if (i + 1 + len > 127) break;
+            if (tag == 7 && len >= 3 && b[i + 1] == 6) { // extended tag 6: HDR static metadata
+                // bytes: [eotfs, sm types, max lum cv, max frame-avg cv, min lum cv]
+                if (len >= 4 && b[i + 4]) out->edid_max_lum = 50.0f * powf(2.0f, b[i + 4] / 32.0f);
+                if (len >= 5 && b[i + 5]) out->edid_max_avg = 50.0f * powf(2.0f, b[i + 5] / 32.0f);
+                if (len >= 6 && out->edid_max_lum > 0) {
+                    float r = b[i + 6] / 255.0f;
+                    out->edid_min_lum = out->edid_max_lum * r * r / 100.0f;
+                }
+            }
+            i += 1 + len;
+        }
+    }
+}
+
 int swag_kms_hdr(const swag_kms_target *t, swag_kms_hdr_state *out) {
     memset(out, 0, sizeof *out);
     struct drm_mode_obj_get_properties gp;
@@ -343,7 +366,21 @@ int swag_kms_hdr(const swag_kms_target *t, swag_kms_hdr_state *out) {
         memset(&p, 0, sizeof p);
         p.prop_id = props[i];
         if (xioctl(t->fd, DRM_IOCTL_MODE_GETPROPERTY, &p)) continue;
-        if (strcmp(p.name, "Colorspace") == 0) {
+        if (strcmp(p.name, "EDID") == 0 && vals[i]) {
+            uint8_t edid[1024];
+            struct drm_mode_get_blob b;
+            memset(&b, 0, sizeof b);
+            b.blob_id = (uint32_t)vals[i];
+            // the kernel copies only when length matches the blob exactly: ask for the size first
+            if (xioctl(t->fd, DRM_IOCTL_MODE_GETPROPBLOB, &b) == 0 && b.length <= sizeof edid) {
+                b.data = (uintptr_t)edid;
+                if (xioctl(t->fd, DRM_IOCTL_MODE_GETPROPBLOB, &b) != 0) b.length = 0;
+            } else {
+                b.length = 0;
+            }
+            if (b.length)
+                parse_edid_hdr(edid, b.length < sizeof edid ? b.length : sizeof edid, out);
+        } else if (strcmp(p.name, "Colorspace") == 0) {
             out->colorspace = (uint32_t)vals[i];
             out->valid = 1;
         } else if (strcmp(p.name, "HDR_OUTPUT_METADATA") == 0 && vals[i]) {
@@ -352,9 +389,9 @@ int swag_kms_hdr(const swag_kms_target *t, swag_kms_hdr_state *out) {
             struct drm_mode_get_blob b;
             memset(&b, 0, sizeof b);
             b.blob_id = (uint32_t)vals[i];
-            b.length = sizeof md;
+            b.length = sizeof md;  // the HDR metadata blob is exactly sizeof(struct hdr_output_metadata)
             b.data = (uintptr_t)&md;
-            if (xioctl(t->fd, DRM_IOCTL_MODE_GETPROPBLOB, &b) == 0) {
+            if (xioctl(t->fd, DRM_IOCTL_MODE_GETPROPBLOB, &b) == 0 && b.length == sizeof md) {
                 const struct hdr_metadata_infoframe *f = &md.hdmi_metadata_type1;
                 out->has_metadata = 1;
                 out->eotf = f->eotf;

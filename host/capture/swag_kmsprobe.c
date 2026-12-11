@@ -52,6 +52,7 @@ int main(int argc, char **argv) {
                hs.colorspace, hs.has_metadata, hs.eotf, hs.max_lum, hs.min_lum, hs.max_cll, hs.max_fall,
                hs.primaries[0][0], hs.primaries[0][1], hs.primaries[1][0], hs.primaries[1][1], hs.primaries[2][0],
                hs.primaries[2][1], hs.white[0], hs.white[1]);
+    printf("edid hdr: max %.1f avg %.1f min %.4f nits\n", hs.edid_max_lum, hs.edid_max_avg, hs.edid_min_lum);
     int h = swag_kms_can_get_handles(&t);
     printf("can_get_handles=%d (%s)\n", h, h > 0 ? "master or CAP_SYS_ADMIN" : "no: needs CAP_SYS_ADMIN helper");
 

@@ -118,7 +118,18 @@ struct CscOptions {
     bool full_range = false;
     float kr = 0.2126f, kb = 0.0722f;  // BT.709
     bool wait_implicit_fence = true;   // import the dma-buf's write fence as a wait semaphore
+    // HDR (BT.2020 PQ out; set kr/kb to BT.2020nc). PQ input (AB30 from KWin HDR) passes through; FP16 input is
+    // treated as scRGB (BT.709 primaries, 1.0 = scrgb_nits) and encoded to BT.2020 PQ.
+    bool hdr_pq = false;
+    bool tone_map = false;       // BT.2390 EETF from [0, src_max_nits] to [dst_min_nits, dst_max_nits]
+    float src_max_nits = 10000;  // content max (mastering max luminance), 10000 when unknown
+    float dst_max_nits = 0;      // client display peak (0 = no tone mapping)
+    float dst_min_nits = 0;
+    float scrgb_nits = 80;
 };
+
+// SMPTE ST 2084 inverse EOTF: nits -> PQ code value in [0,1].
+float pq_encode(float nits);
 
 class CscPass {
 public:
@@ -161,6 +172,7 @@ public:
     // Render frame `n` into the next ring slot and return it as a dma-buf FrameDesc (fds dup'd each call).
     bool render(uint64_t n, bool marker, float noise, capture::FrameDesc& out, std::string* err);
     uint64_t modifier() const { return modifier_; }
+    void set_hdr(bool on) { hdr_ = on; }  // PQ test layout (10-bit only), see shaders/pattern.comp
 
 private:
     explicit TestPattern(GpuContext& g) : g_(g) {}
@@ -172,6 +184,7 @@ private:
         uint64_t ino = 0;
     };
     GpuContext& g_;
+    bool hdr_ = false;
     std::vector<Slot> slots_;
     VkImage scratch_ = VK_NULL_HANDLE;
     VkDeviceMemory scratch_mem_ = VK_NULL_HANDLE;
