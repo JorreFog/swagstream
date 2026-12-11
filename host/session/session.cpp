@@ -1,4 +1,7 @@
 #include "session.h"
+
+#include <unistd.h>
+#include "kwin_json.h"
 #include "hevc_sei.h"
 
 #include <algorithm>
@@ -55,6 +58,7 @@ Session::Session(const ServerOptions& o, LinuxUdp& sock, const SessionKeys& keys
 Session::~Session() {
     stop_stream();
     kwin_follow(-1);
+    plug_restore();
     if (injector_) injector_->reset_all();
     if (csv_) std::fclose(csv_);
     if (cc_csv_) std::fclose(cc_csv_);
@@ -293,9 +297,57 @@ void Session::kwin_follow(int want_color) {
     }
 }
 
+// Plug on at the client's mode for the session (owner-approved option b). Only output.<connector>.* is passed to
+// kscreen-doctor, so other screens are never touched; the restore undoes exactly what was changed here.
+void Session::plug_prepare(const ClientCaps& c) {
+    if (!o_.plug_enable || o_.source != SourceKind::Kms || o_.connector.empty()) return;
+    KwinOutput o;
+    if (!kwin_output(o_.connector, o)) {
+        std::fprintf(stderr, "swagstreamd: plug: %s not found in kscreen-doctor\n", o_.connector.c_str());
+        return;
+    }
+    const double hz = c.refresh_mhz ? c.refresh_mhz / 1000.0 : 120.0;
+    std::string mode = pick_kwin_mode(o, c.display_w ? c.display_w : 1920, c.display_h ? c.display_h : 1080, hz);
+    if (mode.empty()) mode = pick_kwin_mode(o, 1920, 1080, hz);
+    std::vector<std::string> ops;
+    if (!o.enabled) ops.push_back("enable");
+    if (!mode.empty() && mode != o.current_mode) ops.push_back("mode." + mode);
+    if (ops.empty()) return;
+    plug_was_enabled_ = o.enabled;
+    plug_prev_mode_ = o.current_mode;
+    plug_mode_ = mode;
+    if (!kwin_apply(o_.connector, ops)) {
+        std::fprintf(stderr, "swagstreamd: plug: kscreen-doctor failed to set %s\n", o_.connector.c_str());
+        return;
+    }
+    plug_changed_ = true;
+    uint64_t t0 = now_us();
+    while (now_us() - t0 < 5'000'000) {  // wait until KWin has applied it (the CRTC must be up for KMS capture)
+        KwinOutput n;
+        if (kwin_output(o_.connector, n) && n.enabled && (mode.empty() || n.current_mode == mode)) break;
+        usleep(100'000);
+    }
+    usleep(300'000);
+    std::fprintf(stderr, "swagstreamd: plug %s: %s%s (%.0f ms); restored at session end\n", o_.connector.c_str(),
+                 o.enabled ? "" : "enabled, ", mode.empty() ? "mode unchanged" : ("mode " + mode).c_str(),
+                 double(now_us() - t0) / 1000.0);
+}
+
+void Session::plug_restore() {
+    if (!plug_changed_) return;
+    plug_changed_ = false;
+    std::vector<std::string> ops;
+    if (!plug_was_enabled_) ops.push_back("disable");
+    else if (!plug_prev_mode_.empty() && plug_prev_mode_ != plug_mode_) ops.push_back("mode." + plug_prev_mode_);
+    if (!ops.empty() && kwin_apply(o_.connector, ops))
+        std::fprintf(stderr, "swagstreamd: plug %s: restored (%s)\n", o_.connector.c_str(),
+                     plug_was_enabled_ ? ("mode " + plug_prev_mode_).c_str() : "disabled");
+}
+
 void Session::on_caps(const ClientCaps& c) {
     bool first = !have_caps_;
     int want_color = desired_color(c);
+    if (first) plug_prepare(c);
     kwin_follow(want_color);
     bool volume_changed = c.panel_max_nits != caps_.panel_max_nits || c.panel_max_avg_nits != caps_.panel_max_avg_nits ||
                           c.panel_min_millinits != caps_.panel_min_millinits;

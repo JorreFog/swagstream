@@ -55,6 +55,9 @@ struct ServerOptions {
     // KMS source: switch KWin's HDR on the connector off while the client wants SDR, and back on afterwards
     // (kscreen-doctor). Off by default; the CSC pass converts HDR scan-out to SDR either way.
     bool kwin_hdr_follow = false;
+    // KMS source: enable the connector at the client's mode for the session (the stream-displays script switches
+    // the plug off at login and after each Vibepollo stream) and undo exactly that at the end.
+    bool plug_enable = true;
     bool phase_align = true;    // follow the client's VSYNC_REPORT (sources that can shift their clock)
     int phase_target_us = 500;  // wanted present margin (client sends the p10 margin)             // SCHED_FIFO for the net + synthetic source threads (best effort)
 };

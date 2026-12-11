@@ -63,6 +63,10 @@ private:
     void send_stats(uint64_t now);
     void on_vsync(const VsyncReport& r);
     void kwin_follow(int want_color);
+    void plug_prepare(const ClientCaps& c);
+    void plug_restore();
+    bool plug_changed_ = false, plug_was_enabled_ = true;
+    std::string plug_prev_mode_, plug_mode_;
     void on_display_luminance(const DisplayLuminance& d);
     void apply_luminance(uint64_t now);
     // DISPLAY_LUMINANCE: newest pending report, applied at most every 200 ms (no IDR per slider step)

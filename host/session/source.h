@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace swag::host {
 
@@ -46,6 +47,10 @@ float kwin_sdr_brightness(const std::string& connector);
 // KWin HDR state of a connector from `kscreen-doctor -o` (1 on, 0 off, -1 unknown) and switching it.
 int kwin_hdr_enabled(const std::string& connector);
 bool kwin_set_hdr(const std::string& connector, bool on);
+// `kscreen-doctor output.<connector>.<op> ...` (argv, no shell); ops like "enable", "disable", "mode.53".
+bool kwin_apply(const std::string& connector, const std::vector<std::string>& ops);
+struct KwinOutput;
+bool kwin_output(const std::string& connector, KwinOutput& out);
 
 class FrameSource {
 public:

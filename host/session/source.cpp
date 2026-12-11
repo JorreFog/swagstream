@@ -192,16 +192,33 @@ int kwin_hdr_enabled(const std::string& connector) {
     return parse_kwin_hdr_enabled(j, connector);
 }
 
-bool kwin_set_hdr(const std::string& connector, bool on) {
+bool kwin_apply(const std::string& connector, const std::vector<std::string>& ops) {
     for (char ch : connector)  // argv, no shell; still refuse anything that is not a connector name
         if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '-') return false;
-    std::string arg = "output." + connector + ".hdr." + (on ? "enable" : "disable");
-    char* argv[] = {const_cast<char*>("kscreen-doctor"), arg.data(), nullptr};
+    std::vector<std::string> args;
+    for (auto& op : ops) args.push_back("output." + connector + "." + op);
+    std::vector<char*> argv{const_cast<char*>("kscreen-doctor")};
+    for (auto& a : args) argv.push_back(a.data());
+    argv.push_back(nullptr);
     pid_t pid;
-    if (posix_spawnp(&pid, "kscreen-doctor", nullptr, nullptr, argv, environ) != 0) return false;
+    if (posix_spawnp(&pid, "kscreen-doctor", nullptr, nullptr, argv.data(), environ) != 0) return false;
     int st = 0;
     if (waitpid(pid, &st, 0) < 0) return false;
     return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+bool kwin_set_hdr(const std::string& connector, bool on) { return kwin_apply(connector, {on ? "hdr.enable" : "hdr.disable"}); }
+
+bool kwin_output(const std::string& connector, KwinOutput& out) {
+    FILE* f = popen("kscreen-doctor -j 2>/dev/null", "r");
+    if (!f) return false;
+    std::string j;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) j.append(buf, n);
+    pclose(f);
+    out = parse_kwin_output(j, connector);
+    return out.found;
 }
 
 namespace {

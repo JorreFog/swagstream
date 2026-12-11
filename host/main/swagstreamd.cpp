@@ -34,6 +34,7 @@ static void usage() {
                  "  --config DIR        config dir (default ~/.config/swagstream)\n"
                  "  --sdr-white NITS     plug in HDR, stream SDR: nits mapped to SDR white (default: KWin's SDR brightness)\n"
                  "  --sdr-knee K        0.5..1: roll highlights off from K*white instead of clipping (default 1)\n"
+                 "  --no-plug-enable    KMS: don't switch the connector on at the client's mode for the session\n"
                  "  --kwin-hdr-follow   KMS: switch KWin's HDR on the connector off while the client wants SDR, restore after\n"
                  "  --no-phase          ignore the client's VSYNC_REPORT (no frame-timing phase alignment)\n"
                  "  --phase-target-us N wanted client present margin (default 500, p10)\n"
@@ -90,6 +91,7 @@ int main(int argc, char** argv) {
         else if (a == "--sdr-white") o.sdr_white_nits = std::stof(next());
         else if (a == "--sdr-knee") o.sdr_knee = std::stof(next());
         else if (a == "--kwin-hdr-follow") o.kwin_hdr_follow = true;
+        else if (a == "--no-plug-enable") o.plug_enable = false;
         else if (a == "--phase-target-us") o.phase_target_us = std::stoi(next());
         else { usage(); return a == "-h" || a == "--help" ? 0 : 2; }
     }
