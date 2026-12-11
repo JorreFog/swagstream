@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: MIT
+// KMS scan-out capture of one connector (the dummy plug, HDMI-A-1 by default).
+//
+// - poll_fb_id(): DRM_IOCTL_MODE_GETPLANE on the primary plane, unprivileged, ~1 us. The capture trigger:
+//   poll at 2-4 kHz, a changed fb id = KWin committed a new frame.
+// - acquire(): exports the current fb as dma-buf fds. Needs CAP_SYS_ADMIN (or DRM master) for the GEM
+//   handles; done either in-process (if this process has the cap) or through swag-kms-helper.
+#pragma once
+
+#include <memory>
+#include <string>
+
+#include "swag/capture/frame_desc.h"
+
+namespace swag::capture {
+
+struct KmsCaptureOptions {
+    std::string connector = "HDMI-A-1";
+    std::string helper_path;  // empty: $SWAG_KMS_HELPER, /usr/local/libexec/swagstream/swag-kms-helper, next to exe
+    bool allow_direct = true;  // use GETFB2 in-process if this process can get handles
+};
+
+struct KmsModeInfo {
+    uint32_t crtc_id = 0, plane_id = 0;
+    uint32_t width = 0, height = 0;
+    double refresh_hz = 0;
+};
+
+class KmsCapture {
+public:
+    static std::unique_ptr<KmsCapture> open(const KmsCaptureOptions& opt, std::string* err);
+    ~KmsCapture();
+
+    // Current fb id on the primary plane: >0 fb, 0 none, <0 -errno. Cheap, unprivileged.
+    int64_t poll_fb_id();
+    // Block (sleep-polling at poll_hz) until the fb id differs from `last` or timeout. Returns new fb id,
+    // 0 on timeout, <0 on error. *detect_ns = CLOCK_MONOTONIC time of the poll that saw the change.
+    int64_t wait_fb_change(int64_t last, double poll_hz, int64_t timeout_ns, int64_t* detect_ns);
+
+    // Export the fb currently on the plane. Fills out.fds and layout; out.fb_id may be newer than the
+    // last polled id (newest frame wins).
+    bool acquire(FrameDesc& out, std::string* err);
+
+    KmsModeInfo mode() const;
+    bool via_helper() const;
+    std::string describe() const;  // human-readable path/privilege summary
+
+    // Last helper/direct export cost in ns (GETPLANE+GETFB2+PRIME+GEM_CLOSE, + IPC if helper).
+    int64_t last_export_ns() const;
+    int64_t last_export_ipc_ns() const;
+
+private:
+    KmsCapture();
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+int64_t mono_ns();
+
+}  // namespace swag::capture

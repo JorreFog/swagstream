@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: MIT
+// Minimal KMS helpers on raw DRM ioctls (no libdrm), shared by the unprivileged capture code
+// and the small privileged swag-kms-helper. C so the helper stays tiny and has no C++ runtime.
+#pragma once
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define SWAG_KMS_MAX_PLANES 4
+
+typedef struct swag_kms_target {
+    int fd;                  // /dev/dri/cardN, opened O_RDWR|O_CLOEXEC
+    char card_path[64];
+    char connector_name[32]; // e.g. "HDMI-A-1"
+    uint32_t connector_id;
+    uint32_t crtc_id;        // 0 if the connector is not lit
+    uint32_t crtc_index;
+    uint32_t primary_plane_id;
+    uint32_t mode_w, mode_h;
+    uint32_t mode_vrefresh_mhz; // refresh in milli-Hz computed from the mode timings
+} swag_kms_target;
+
+typedef struct swag_kms_fb_info {
+    uint32_t fb_id;
+    uint32_t width, height;
+    uint32_t pixel_format;   // DRM fourcc
+    uint64_t modifier;
+    uint32_t num_planes;
+    uint32_t pitches[SWAG_KMS_MAX_PLANES];
+    uint32_t offsets[SWAG_KMS_MAX_PLANES];
+    uint32_t handles[SWAG_KMS_MAX_PLANES]; // 0 when not privileged
+} swag_kms_fb_info;
+
+// Open the card that has `connector_name` and resolve CRTC + primary plane.
+// Returns 0 on success (crtc_id may be 0 if the connector is disabled), -errno otherwise.
+int swag_kms_open(swag_kms_target *t, const char *connector_name);
+// Re-resolve CRTC/plane (after a mode change or enable). 0 = ok.
+int swag_kms_resolve(swag_kms_target *t);
+void swag_kms_close(swag_kms_target *t);
+
+// Current fb on the primary plane (DRM_IOCTL_MODE_GETPLANE, no privileges needed).
+// Returns fb id (0 = none) or -errno. Also returns the plane's crtc in *crtc_out if non-NULL.
+int64_t swag_kms_current_fb(const swag_kms_target *t, uint32_t *crtc_out);
+
+// DRM_IOCTL_MODE_GETFB2. Handles are only filled when the caller is DRM master or has CAP_SYS_ADMIN.
+int swag_kms_getfb2(int fd, uint32_t fb_id, swag_kms_fb_info *out);
+
+// Export the fb's GEM handles as dma-buf fds (deduplicated: fds[i] may equal fds[j]) and close the
+// GEM handles. fds must hold SWAG_KMS_MAX_PLANES; unused entries are set to -1.
+// Returns number of distinct fds opened (>=1) or -errno.
+int swag_kms_export_fb(int fd, swag_kms_fb_info *info, int fds[SWAG_KMS_MAX_PLANES], int *num_unique,
+                       int fd_index[SWAG_KMS_MAX_PLANES]);
+
+// Is this process allowed to see GEM handles (DRM master or CAP_SYS_ADMIN)? Probes with GETFB2.
+int swag_kms_can_get_handles(const swag_kms_target *t);
+
+#ifdef __cplusplus
+}
+#endif

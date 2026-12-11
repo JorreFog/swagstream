@@ -1,0 +1,57 @@
+#version 450
+// Synthetic moving test pattern for capture/encode benches and the latency harness.
+// Layout contract (also in swag/gpu/test_pattern.h):
+//  - frame counter: top-left strip, y in [0,32), 32 cells of 32x32 px at x = i*32, cell i white (full) if
+//    bit i of the frame number is set, else black. LSB = cell 0.
+//  - marker: square x in [w-128, w), y in [0,128): white when the marker is on, black when off.
+//  - everything else moves every frame (scrolling gradient, moving bar, scrolling checker, optional noise).
+layout(local_size_x = 16, local_size_y = 16) in;
+#ifdef TEN_BIT
+layout(set = 0, binding = 0, rgb10_a2) uniform writeonly image2D img;
+#else
+layout(set = 0, binding = 0, rgba8) uniform writeonly image2D img;
+#endif
+
+layout(push_constant) uniform PC {
+    uvec2 size;
+    uint frame;
+    uint flags; // bit0: marker on, bit1: swap R/B (target is BGRA), bit2: unused (TEN_BIT build), bit3: noise
+    float noise;
+} pc;
+
+float hash(uvec3 v) {
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+    return float(v.x & 0xffffu) / 65535.0;
+}
+
+void main() {
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= pc.size.x || p.y >= pc.size.y) return;
+    uint t = pc.frame;
+    vec2 fp = vec2(p);
+    vec2 sz = vec2(pc.size);
+    vec3 c;
+    c.r = fract((fp.x + 4.0 * float(t)) / sz.x);
+    c.g = fract((fp.y + 2.0 * float(t)) / sz.y);
+    c.b = 0.5 + 0.5 * sin((fp.x + fp.y) / 40.0 + float(t) * 0.1);
+    if (p.y > pc.size.y / 2u) {
+        uint cx = (p.x + t) / 8u, cy = p.y / 8u;
+        float chk = float((cx + cy) & 1u);
+        c = mix(c, vec3(chk), 0.6);
+    }
+    uint barx = (t * 8u) % pc.size.x;
+    if (p.x >= barx && p.x < barx + 16u) c = vec3(1.0);
+    if ((pc.flags & 8u) != 0u) c += (hash(uvec3(p, t)) - 0.5) * pc.noise;
+    if (p.y < 32u && p.x < 32u * 32u) {
+        uint bit = p.x / 32u;
+        c = vec3(((t >> bit) & 1u) != 0u ? 1.0 : 0.0);
+    }
+    if (p.x >= pc.size.x - 128u && p.y < 128u) c = vec3((pc.flags & 1u) != 0u ? 1.0 : 0.0);
+    c = clamp(c, 0.0, 1.0);
+    vec4 o = vec4(c, 1.0);
+    if ((pc.flags & 2u) != 0u) o = o.bgra;
+    imageStore(img, ivec2(p), o);
+}

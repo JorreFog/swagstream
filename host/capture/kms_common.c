@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: MIT
+#include "kms_common.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <drm/drm.h>
+#include <drm/drm_mode.h>
+
+static int xioctl(int fd, unsigned long req, void *arg) {
+    int r;
+    do {
+        r = ioctl(fd, req, arg);
+    } while (r == -1 && (errno == EINTR || errno == EAGAIN));
+    return r == -1 ? -errno : 0;
+}
+
+static const char *conn_type_name(uint32_t type) {
+    switch (type) {
+    case DRM_MODE_CONNECTOR_VGA: return "VGA";
+    case DRM_MODE_CONNECTOR_DVII: return "DVI-I";
+    case DRM_MODE_CONNECTOR_DVID: return "DVI-D";
+    case DRM_MODE_CONNECTOR_DVIA: return "DVI-A";
+    case DRM_MODE_CONNECTOR_Composite: return "Composite";
+    case DRM_MODE_CONNECTOR_LVDS: return "LVDS";
+    case DRM_MODE_CONNECTOR_DisplayPort: return "DP";
+    case DRM_MODE_CONNECTOR_HDMIA: return "HDMI-A";
+    case DRM_MODE_CONNECTOR_HDMIB: return "HDMI-B";
+    case DRM_MODE_CONNECTOR_eDP: return "eDP";
+    case DRM_MODE_CONNECTOR_VIRTUAL: return "Virtual";
+    case DRM_MODE_CONNECTOR_DSI: return "DSI";
+    case DRM_MODE_CONNECTOR_WRITEBACK: return "Writeback";
+    default: return "Unknown";
+    }
+}
+
+// Fetch an array of ids from a GET ioctl that uses count/ptr pairs (two-call pattern).
+static uint32_t *fetch_ids(uint32_t count) {
+    return count ? (uint32_t *)calloc(count, sizeof(uint32_t)) : NULL;
+}
+
+static int plane_type(int fd, uint32_t plane_id, uint64_t *type_out) {
+    struct drm_mode_obj_get_properties gp;
+    memset(&gp, 0, sizeof gp);
+    gp.obj_id = plane_id;
+    gp.obj_type = DRM_MODE_OBJECT_PLANE;
+    int r = xioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &gp);
+    if (r) return r;
+    uint32_t n = gp.count_props;
+    uint32_t *props = fetch_ids(n);
+    uint64_t *vals = n ? (uint64_t *)calloc(n, sizeof(uint64_t)) : NULL;
+    gp.props_ptr = (uintptr_t)props;
+    gp.prop_values_ptr = (uintptr_t)vals;
+    r = xioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &gp);
+    int found = -ENOENT;
+    for (uint32_t i = 0; !r && i < gp.count_props && i < n; i++) {
+        struct drm_mode_get_property p;
+        memset(&p, 0, sizeof p);
+        p.prop_id = props[i];
+        if (xioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, &p)) continue;
+        if (strcmp(p.name, "type") == 0) {
+            *type_out = vals[i];
+            found = 0;
+            break;
+        }
+    }
+    free(props);
+    free(vals);
+    return r ? r : found;
+}
+
+static int try_card(swag_kms_target *t, const char *path, const char *want) {
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    struct drm_set_client_cap cap = {DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1};
+    xioctl(fd, DRM_IOCTL_SET_CLIENT_CAP, &cap);
+
+    struct drm_mode_card_res res;
+    memset(&res, 0, sizeof res);
+    if (xioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res)) {
+        close(fd);
+        return -ENODEV;
+    }
+    uint32_t nconn = res.count_connectors;
+    uint32_t *conns = fetch_ids(nconn);
+    struct drm_mode_card_res res2;
+    memset(&res2, 0, sizeof res2);
+    res2.connector_id_ptr = (uintptr_t)conns;
+    res2.count_connectors = nconn;
+    if (xioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res2)) {
+        free(conns);
+        close(fd);
+        return -ENODEV;
+    }
+    int found = 0;
+    for (uint32_t i = 0; i < nconn && i < res2.count_connectors; i++) {
+        struct drm_mode_get_connector c;
+        memset(&c, 0, sizeof c);
+        c.connector_id = conns[i];
+        if (xioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &c)) continue;
+        char name[32];
+        snprintf(name, sizeof name, "%s-%u", conn_type_name(c.connector_type), c.connector_type_id);
+        if (strcmp(name, want) == 0) {
+            t->connector_id = conns[i];
+            found = 1;
+            break;
+        }
+    }
+    free(conns);
+    if (!found) {
+        close(fd);
+        return -ENOENT;
+    }
+    t->fd = fd;
+    snprintf(t->card_path, sizeof t->card_path, "%s", path);
+    snprintf(t->connector_name, sizeof t->connector_name, "%s", want);
+    return 0;
+}
+
+int swag_kms_open(swag_kms_target *t, const char *connector_name) {
+    memset(t, 0, sizeof *t);
+    t->fd = -1;
+    DIR *d = opendir("/dev/dri");
+    if (!d) return -errno;
+    struct dirent *e;
+    int r = -ENOENT;
+    while ((e = readdir(d))) {
+        if (strncmp(e->d_name, "card", 4) != 0) continue;
+        char path[64];
+        snprintf(path, sizeof path, "/dev/dri/%s", e->d_name);
+        if (try_card(t, path, connector_name) == 0) {
+            r = 0;
+            break;
+        }
+    }
+    closedir(d);
+    if (r) return r;
+    return swag_kms_resolve(t);
+}
+
+int swag_kms_resolve(swag_kms_target *t) {
+    t->crtc_id = 0;
+    t->primary_plane_id = 0;
+    struct drm_mode_get_connector c;
+    memset(&c, 0, sizeof c);
+    c.connector_id = t->connector_id;
+    int r = xioctl(t->fd, DRM_IOCTL_MODE_GETCONNECTOR, &c);
+    if (r) return r;
+    if (!c.encoder_id) return 0; // not lit
+    struct drm_mode_get_encoder enc;
+    memset(&enc, 0, sizeof enc);
+    enc.encoder_id = c.encoder_id;
+    r = xioctl(t->fd, DRM_IOCTL_MODE_GETENCODER, &enc);
+    if (r) return r;
+    if (!enc.crtc_id) return 0;
+    t->crtc_id = enc.crtc_id;
+
+    struct drm_mode_crtc crtc;
+    memset(&crtc, 0, sizeof crtc);
+    crtc.crtc_id = t->crtc_id;
+    if (!xioctl(t->fd, DRM_IOCTL_MODE_GETCRTC, &crtc) && crtc.mode_valid) {
+        t->mode_w = crtc.mode.hdisplay;
+        t->mode_h = crtc.mode.vdisplay;
+        uint64_t total = (uint64_t)crtc.mode.htotal * crtc.mode.vtotal;
+        t->mode_vrefresh_mhz = total ? (uint32_t)((uint64_t)crtc.mode.clock * 1000000ull / total) : 0;
+    }
+
+    // crtc index (needed to match possible_crtcs bitmasks)
+    struct drm_mode_card_res res;
+    memset(&res, 0, sizeof res);
+    xioctl(t->fd, DRM_IOCTL_MODE_GETRESOURCES, &res);
+    uint32_t ncrtc = res.count_crtcs;
+    uint32_t *crtcs = fetch_ids(ncrtc);
+    struct drm_mode_card_res res2;
+    memset(&res2, 0, sizeof res2);
+    res2.crtc_id_ptr = (uintptr_t)crtcs;
+    res2.count_crtcs = ncrtc;
+    xioctl(t->fd, DRM_IOCTL_MODE_GETRESOURCES, &res2);
+    for (uint32_t i = 0; i < ncrtc; i++)
+        if (crtcs[i] == t->crtc_id) t->crtc_index = i;
+    free(crtcs);
+
+    struct drm_mode_get_plane_res pr;
+    memset(&pr, 0, sizeof pr);
+    r = xioctl(t->fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr);
+    if (r) return r;
+    uint32_t np = pr.count_planes;
+    uint32_t *planes = fetch_ids(np);
+    pr.plane_id_ptr = (uintptr_t)planes;
+    r = xioctl(t->fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr);
+    for (uint32_t i = 0; !r && i < np; i++) {
+        struct drm_mode_get_plane p;
+        memset(&p, 0, sizeof p);
+        p.plane_id = planes[i];
+        if (xioctl(t->fd, DRM_IOCTL_MODE_GETPLANE, &p)) continue;
+        if (!(p.possible_crtcs & (1u << t->crtc_index))) continue;
+        uint64_t type = 0;
+        if (plane_type(t->fd, planes[i], &type)) continue;
+        if (type != 1 /* DRM_PLANE_TYPE_PRIMARY */) continue;
+        // Prefer the primary plane that is currently on our crtc.
+        if (p.crtc_id == t->crtc_id || !t->primary_plane_id) t->primary_plane_id = planes[i];
+        if (p.crtc_id == t->crtc_id) break;
+    }
+    free(planes);
+    return r;
+}
+
+void swag_kms_close(swag_kms_target *t) {
+    if (t->fd >= 0) close(t->fd);
+    t->fd = -1;
+}
+
+int64_t swag_kms_current_fb(const swag_kms_target *t, uint32_t *crtc_out) {
+    if (!t->primary_plane_id) return -ENODEV;
+    struct drm_mode_get_plane p;
+    memset(&p, 0, sizeof p);
+    p.plane_id = t->primary_plane_id;
+    int r = xioctl(t->fd, DRM_IOCTL_MODE_GETPLANE, &p);
+    if (r) return r;
+    if (crtc_out) *crtc_out = p.crtc_id;
+    return p.fb_id;
+}
+
+int swag_kms_getfb2(int fd, uint32_t fb_id, swag_kms_fb_info *out) {
+    struct drm_mode_fb_cmd2 cmd;
+    memset(&cmd, 0, sizeof cmd);
+    cmd.fb_id = fb_id;
+    int r = xioctl(fd, DRM_IOCTL_MODE_GETFB2, &cmd);
+    if (r) return r;
+    memset(out, 0, sizeof *out);
+    out->fb_id = fb_id;
+    out->width = cmd.width;
+    out->height = cmd.height;
+    out->pixel_format = cmd.pixel_format;
+    out->modifier = (cmd.flags & DRM_MODE_FB_MODIFIERS) ? cmd.modifier[0] : 0x00ffffffffffffffull; // INVALID
+    for (int i = 0; i < SWAG_KMS_MAX_PLANES; i++) {
+        if (!cmd.pitches[i]) break;
+        out->pitches[i] = cmd.pitches[i];
+        out->offsets[i] = cmd.offsets[i];
+        out->handles[i] = cmd.handles[i];
+        out->num_planes = i + 1;
+    }
+    return 0;
+}
+
+int swag_kms_export_fb(int fd, swag_kms_fb_info *info, int fds[SWAG_KMS_MAX_PLANES], int *num_unique,
+                       int fd_index[SWAG_KMS_MAX_PLANES]) {
+    uint32_t uniq[SWAG_KMS_MAX_PLANES];
+    int n = 0, err = 0;
+    for (int i = 0; i < SWAG_KMS_MAX_PLANES; i++) {
+        fds[i] = -1;
+        fd_index[i] = -1;
+    }
+    for (uint32_t i = 0; i < info->num_planes; i++) {
+        uint32_t h = info->handles[i];
+        if (!h) {
+            err = -EPERM;
+            break;
+        }
+        int k = -1;
+        for (int j = 0; j < n; j++)
+            if (uniq[j] == h) k = j;
+        if (k < 0) {
+            struct drm_prime_handle ph;
+            memset(&ph, 0, sizeof ph);
+            ph.handle = h;
+            ph.flags = DRM_CLOEXEC | DRM_RDWR;
+            int r = xioctl(fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &ph);
+            if (r) {
+                err = r;
+                break;
+            }
+            k = n;
+            uniq[n] = h;
+            fds[n] = ph.fd;
+            n++;
+        }
+        fd_index[i] = k;
+    }
+    // Close every distinct GEM handle exactly once (also on error).
+    for (uint32_t i = 0; i < info->num_planes; i++) {
+        uint32_t h = info->handles[i];
+        if (!h) continue;
+        int dup = 0;
+        for (uint32_t j = 0; j < i; j++)
+            if (info->handles[j] == h) dup = 1;
+        if (dup) continue;
+        struct drm_gem_close gc = {h, 0};
+        xioctl(fd, DRM_IOCTL_GEM_CLOSE, &gc);
+    }
+    for (uint32_t i = 0; i < info->num_planes; i++) info->handles[i] = 0;
+    if (err) {
+        for (int j = 0; j < n; j++) close(fds[j]);
+        for (int j = 0; j < SWAG_KMS_MAX_PLANES; j++) fds[j] = -1;
+        return err;
+    }
+    *num_unique = n;
+    return n;
+}
+
+int swag_kms_can_get_handles(const swag_kms_target *t) {
+    int64_t fb = swag_kms_current_fb(t, NULL);
+    if (fb <= 0) return -ENODEV;
+    swag_kms_fb_info info;
+    int r = swag_kms_getfb2(t->fd, (uint32_t)fb, &info);
+    if (r) return r;
+    int has = info.num_planes && info.handles[0] != 0;
+    for (uint32_t i = 0; i < info.num_planes; i++) {
+        if (!info.handles[i]) continue;
+        int dup = 0;
+        for (uint32_t j = 0; j < i; j++)
+            if (info.handles[j] == info.handles[i]) dup = 1;
+        if (dup) continue;
+        struct drm_gem_close gc = {info.handles[i], 0};
+        xioctl(t->fd, DRM_IOCTL_GEM_CLOSE, &gc);
+    }
+    return has;
+}

@@ -1,0 +1,85 @@
+#version 450
+// RGB (any sampled format, already in the encode's transfer function unless LINEAR_IN) -> NV12 or P010
+// written into a plain storage buffer that CUDA/NVENC reads as a pitched YUV 4:2:0 surface.
+// One invocation = a 4x2 pixel block: 8 luma + 2 chroma pairs (left-cosited horizontally, MPEG-2/HEVC
+// chroma_loc_type 0, vertically centred), so every buffer write is a whole uint (no byte atomics).
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D src;
+layout(set = 0, binding = 1, std430) writeonly buffer Out { uint data[]; } dst;
+
+layout(push_constant) uniform PC {
+    vec2 src_size;      // source pixels
+    uvec2 dst_size;     // encode size (w % 4 == 0, h % 2 == 0)
+    uint pitch;         // bytes per row (luma and chroma)
+    uint chroma_offset; // byte offset of the UV plane
+    uint flags;         // bit0: P010 (else NV12), bit1: linear input (apply sRGB OETF), bit2: full range
+    float kr, kb;       // matrix: BT.709 = 0.2126, 0.0722
+} pc;
+
+vec3 fetch(ivec2 p) {
+    p = clamp(p, ivec2(0), ivec2(pc.dst_size) - 1);
+    vec2 uv = (vec2(p) + 0.5) / vec2(pc.dst_size);
+    vec3 c = textureLod(src, uv, 0.0).rgb;
+    if ((pc.flags & 2u) != 0u) {
+        c = max(c, vec3(0.0));
+        c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
+    }
+    return clamp(c, 0.0, 1.0);
+}
+
+float luma(vec3 c) { return pc.kr * c.r + (1.0 - pc.kr - pc.kb) * c.g + pc.kb * c.b; }
+
+void main() {
+    uvec2 b = gl_GlobalInvocationID.xy;
+    ivec2 o = ivec2(b.x * 4u, b.y * 2u);
+    if (o.x >= int(pc.dst_size.x) || o.y >= int(pc.dst_size.y)) return;
+
+    bool p010 = (pc.flags & 1u) != 0u;
+    bool full = (pc.flags & 4u) != 0u;
+    float maxv = p010 ? 1023.0 : 255.0;
+    float s = p010 ? 4.0 : 1.0;
+    float yoff = full ? 0.0 : 16.0 * s, yscale = full ? maxv : 219.0 * s;
+    float coff = 128.0 * s, cscale = full ? maxv : 224.0 * s;
+
+    // columns -1..3 of both rows
+    vec3 px[2][5];
+    for (int r = 0; r < 2; r++)
+        for (int c = 0; c < 5; c++) px[r][c] = fetch(o + ivec2(c - 1, r));
+
+    for (int r = 0; r < 2; r++) {
+        float yv[4];
+        for (int c = 0; c < 4; c++) yv[c] = clamp(floor(yoff + yscale * luma(px[r][c + 1]) + 0.5), 0.0, maxv);
+        uint row = uint(o.y + r) * pc.pitch;
+        if (p010) {
+            uint base = (row + uint(o.x) * 2u) >> 2;
+            dst.data[base + 0u] = (uint(yv[0]) << 6) | (uint(yv[1]) << 22);
+            dst.data[base + 1u] = (uint(yv[2]) << 6) | (uint(yv[3]) << 22);
+        } else {
+            uint base = (row + uint(o.x)) >> 2;
+            dst.data[base] = uint(yv[0]) | (uint(yv[1]) << 8) | (uint(yv[2]) << 16) | (uint(yv[3]) << 24);
+        }
+    }
+
+    // chroma for x = o.x (taps at -1,0,+1) and x = o.x+2 (taps +1,+2,+3), rows averaged
+    float cb[2], cr[2];
+    for (int k = 0; k < 2; k++) {
+        int c0 = k * 2; // index of the tap at -1 relative to the chroma column (px index = col+1)
+        vec3 a = 0.25 * (px[0][c0] + px[1][c0]) * 0.5 + 0.5 * (px[0][c0 + 1] + px[1][c0 + 1]) * 0.5 +
+                 0.25 * (px[0][c0 + 2] + px[1][c0 + 2]) * 0.5;
+        float yy = luma(a);
+        float u = (a.b - yy) / (2.0 * (1.0 - pc.kb));
+        float v = (a.r - yy) / (2.0 * (1.0 - pc.kr));
+        cb[k] = clamp(floor(coff + cscale * u + 0.5), 0.0, maxv);
+        cr[k] = clamp(floor(coff + cscale * v + 0.5), 0.0, maxv);
+    }
+    uint crow = pc.chroma_offset + uint(b.y) * pc.pitch;
+    if (p010) {
+        uint base = (crow + uint(o.x) * 2u) >> 2;
+        dst.data[base + 0u] = (uint(cb[0]) << 6) | (uint(cr[0]) << 22);
+        dst.data[base + 1u] = (uint(cb[1]) << 6) | (uint(cr[1]) << 22);
+    } else {
+        uint base = (crow + uint(o.x)) >> 2;
+        dst.data[base] = uint(cb[0]) | (uint(cr[0]) << 8) | (uint(cb[1]) << 16) | (uint(cr[1]) << 24);
+    }
+}
