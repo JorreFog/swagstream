@@ -23,15 +23,15 @@ public class TestActivity extends Activity implements SurfaceHolder.Callback2 {
         String args = getIntent().getStringExtra("args");
         if (args == null) args = "";
         // Default: the user's own brightness (the owner watches runs; HDR tests need the real panel level).
-        // Dimming only on explicit opt-in for unattended soak runs: dim=1 (or bright=<0..1>), never with hdr=1.
+        // Dimming only on explicit opt-in for unattended soak runs: dim=1, never with hdr=1. bright=<0..1> = explicit test level.
         float bright = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
-        boolean hdr = false;
+        boolean hdr = false, dim = false;
         for (String kv : args.split(" ")) {
-            if (kv.equals("dim=1")) bright = 0.05f;
+            if (kv.equals("dim=1")) { bright = 0.05f; dim = true; }
             else if (kv.startsWith("bright=")) bright = Float.parseFloat(kv.substring(7));
             else if (kv.equals("hdr=1")) hdr = true;
         }
-        if (hdr) bright = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+        if (hdr && dim) bright = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;  // explicit bright= stays (HDR brightness tests)
         WindowManager.LayoutParams lp = getWindow().getAttributes();
         lp.screenBrightness = bright;
         lp.preferMinimalPostProcessing = true;
