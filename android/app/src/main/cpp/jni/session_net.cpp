@@ -135,6 +135,21 @@ public:
         return Session::harness_start(period_ms, count);
     }
 
+    bool hdr_active() const override { return hdr_active_.load(); }
+
+    // HDR.md test 6: REQUEST_CONFIG with only the colour fields set (0 = no preference everywhere else)
+    void request_hdr(bool on) override {
+        if (!cs_) return;
+        StreamConfig w;
+        w.config_id = 0; w.codec = Codec::None; w.bit_depth = on ? 10 : 0; w.chroma = 0;
+        w.width = 0; w.height = 0; w.fps_mhz = 0; w.bitrate_kbps = 0;
+        w.stripe_mode = StripeMode::WholeFrame; w.stripe_count = 0;
+        w.colour_primaries = on ? 9 : 1; w.transfer = on ? 16 : 1; w.matrix = on ? 9 : 1; w.full_range = 0;
+        w.audio_codec = 0; w.audio_channels = 0; w.audio_frame_samples = 0; w.features = 0;
+        LOGI("REQUEST_CONFIG hdr=%d", on);
+        cs_->request_config(w);
+    }
+
     // ---- input -> common/ ClientSession (which repeats + keeps alive) ----
     void gamepad(uint8_t index, uint8_t pad_type, uint32_t buttons, int16_t lx, int16_t ly, int16_t rx, int16_t ry,
                  uint16_t lt, uint16_t rt, int64_t) override {
@@ -248,6 +263,7 @@ private:
         {
             std::lock_guard lk(video_mu_);
             cfg_ = c;
+            hdr_active_ = c.transfer == 16;
             have_cfg_video_ = true;
             recreate_video_locked();
         }
@@ -411,6 +427,7 @@ private:
     bool decoder_dead_logged_ = false;
     uint32_t vsync_ctr_ = 0;
     std::atomic<bool> harness_on_{false};
+    std::atomic<bool> hdr_active_{false};
 #ifdef SWAG_HAVE_VIDEO
     swv_session* video_ = nullptr;
 #endif

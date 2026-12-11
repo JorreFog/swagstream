@@ -1,5 +1,8 @@
 // swag-fakehost: device-local protocol host for client integration tests (see CMakeLists.txt).
-// usage: swag-fakehost <clip.hevc> <state-dir> [fps=120] [kbps-label=40000]
+// usage: swag-fakehost <clip.hevc> <state-dir> [fps=120] [marker-on-clip.hevc]
+//   With a marker-on clip: <clip> is the "marker off" variant; when pad 15's A button changes (latency harness,
+//   docs/design/BOARD.md contract) the host switches to the matching clip at its IDR on the next frame.
+//   Pad 0 A press -> 120 ms RUMBLE back (tests the client's rumble path).
 //   Pairing: prints the PIN on stdout. Pairs are kept in <state-dir>/pairs (client_id hex + key hex per line).
 #include <poll.h>
 #include <unistd.h>
@@ -61,10 +64,19 @@ int main(int argc, char** argv) {
     crypto_init();
     std::ifstream f(argv[1], std::ios::binary);
     std::vector<uint8_t> clip((std::istreambuf_iterator<char>(f)), {});
-    std::vector<bool> keyf;
-    auto aus = split_aus(clip, keyf);
-    std::printf("clip: %zu AUs, %zu bytes, first key=%d\n", aus.size(), clip.size(), aus.empty() ? -1 : int(keyf[0]));
-    if (aus.empty()) return 1;
+    std::vector<bool> keyf, keyf_on;
+    auto aus_off = split_aus(clip, keyf);
+    std::vector<std::vector<uint8_t>> aus_on;
+    if (argc > 4) {
+        std::ifstream f2(argv[4], std::ios::binary);
+        std::vector<uint8_t> c2((std::istreambuf_iterator<char>(f2)), {});
+        aus_on = split_aus(c2, keyf_on);
+        std::printf("marker-on clip: %zu AUs\n", aus_on.size());
+    }
+    bool marker = false, marker_changed = false;
+    auto& aus = aus_off;
+    std::printf("clip: %zu AUs, %zu bytes, first key=%d\n", aus_off.size(), clip.size(), aus_off.empty() ? -1 : int(keyf[0]));
+    if (aus_off.empty()) return 1;
 
     std::map<std::string, Key32> pairs;
     {
@@ -91,10 +103,20 @@ int main(int argc, char** argv) {
     uint32_t frame_id = 0;
     size_t au = 0;
     uint64_t next_frame = 0, last_rx = 0, inputs = 0, input_pkts = 0, last_print = now_us();
+    std::vector<Rumble> rumble_q;
+    StreamConfig cur_cfg;
     InputApplier applier([&](const InputRecord& r) {
         ++inputs;
         if (r.kind == InputKind::Gamepad) {
             auto g = decode_gamepad(r.body);
+            if (r.index == 15 && !aus_on.empty()) {
+                const bool a = g.buttons & 1;
+                if (a != marker) { marker = a; marker_changed = true; }
+            }
+            if (r.index == 0 && (g.buttons & 1)) {
+                Rumble ru; ru.pad_index = 0; ru.low = 30000; ru.high = 30000; ru.duration_ms = 120;
+                rumble_q.push_back(ru);
+            }
             std::printf("input pad%u seq %u buttons %08x lx %d ly %d lt %u rt %u age_us %d\n", r.index, r.input_seq,
                         g.buttons, g.lx, g.ly, g.lt, g.rt, int32_t(uint32_t(now_us()) - r.client_ts));
         }
@@ -184,7 +206,7 @@ int main(int argc, char** argv) {
                         replay = ReplayWindow();
                         ctrl = ControlChannel();
                         applier.reset();
-                        have_session = true; streaming = false; seq = 1; frame_id = 0; au = 0;
+                        have_session = true; streaming = false; seq = 1; frame_id = 0; au = 0; last_rx = now;
                         client_hex = cid;
                         std::printf("SESSION %08x with %s\n", session_id, cid.c_str());
                         std::fflush(stdout);
@@ -203,13 +225,24 @@ int main(int argc, char** argv) {
                         for (auto& m : ctrl.on_receive(std::move(msgs))) {
                             if (m.type == MsgType::ClientCaps) {
                                 ClientCaps c = ClientCaps::decode(m.body);
-                                std::printf("CAPS %ux%u @%u mHz codecs %x want %ux%u\n", c.display_w, c.display_h,
-                                            c.refresh_mhz, c.codec_mask, c.want_w, c.want_h);
-                                StreamConfig sc;
+                                std::printf("CAPS %ux%u @%u mHz codecs %x want %ux%u hdr %x max %u nits min %u mnits\n",
+                                            c.display_w, c.display_h, c.refresh_mhz, c.codec_mask, c.want_w, c.want_h,
+                                            c.hdr, c.panel_max_nits, c.panel_min_millinits);
+                                StreamConfig& sc = cur_cfg;
                                 sc.codec = Codec::Hevc; sc.bit_depth = 10; sc.width = 1920; sc.height = 1080;
                                 sc.fps_mhz = uint32_t(fps) * 1000; sc.bitrate_kbps = 40000;
                                 sc.audio_codec = 0;
                                 ctrl.queue(MsgType::StreamConfig, sc.encode(), true);
+                            } else if (m.type == MsgType::RequestConfig) {
+                                StreamConfig rc = StreamConfig::decode(m.body);
+                                std::printf("REQUEST_CONFIG transfer %u primaries %u\n", rc.transfer, rc.colour_primaries);
+                                if (rc.transfer) {
+                                    cur_cfg.config_id++;
+                                    cur_cfg.transfer = rc.transfer; cur_cfg.colour_primaries = rc.colour_primaries;
+                                    cur_cfg.matrix = rc.matrix;
+                                    ctrl.queue(MsgType::StreamConfig, cur_cfg.encode(), true);
+                                    au = 0;   // next frame = IDR of the clip, with the new config_id
+                                }
                             } else if (m.type == MsgType::Start) {
                                 streaming = true; next_frame = now; au = 0;
                                 std::printf("START\n");
@@ -230,19 +263,26 @@ int main(int argc, char** argv) {
             n = sock->recv_from(buf, sizeof buf, from, 0);
         }
         if (have_session) {
+            for (auto& r : rumble_q) ctrl.queue(MsgType::Rumble, r.encode(), false);
+            rumble_q.clear();
             for (auto& p : ctrl.collect(now_us(), 1400)) send_enc(PacketType::Control, p.data(), p.size());
             if (last_rx && now - last_rx > 3'000'000) { std::printf("TIMEOUT\n"); have_session = streaming = false; last_rx = 0; }
         }
         if (streaming && now >= next_frame) {
+            if (marker_changed) { marker_changed = false; au = 0; }
+            const auto& cur = (marker && !aus_on.empty()) ? aus_on : aus_off;
+            const auto& curk = (marker && !aus_on.empty()) ? keyf_on : keyf;
+            if (au >= cur.size()) au = 0;
             StripeMeta m;
+            m.config_id = cur_cfg.config_id;
             m.frame_id = ++frame_id;
             m.capture_ts = uint32_t(now);
-            const bool key = keyf[au];
+            const bool key = curk[au];
             m.vflags = vflags::kLastStripe | (key ? vflags::kKeyframe | vflags::kParamSets : 0);
             m.ref_delta = key ? 0 : 1;
-            pk.packetize(m, aus[au].data(), aus[au].size(), ps);
+            pk.packetize(m, cur[au].data(), cur[au].size(), ps);
             for (size_t i = 0; i < ps.count; ++i) send_enc(PacketType::Video, ps.payload(i), ps.payload_size);
-            au = (au + 1) % aus.size();
+            au = (au + 1) % cur.size();
             next_frame += 1'000'000 / uint64_t(fps);
             if (now > next_frame + 50'000) next_frame = now;
         }

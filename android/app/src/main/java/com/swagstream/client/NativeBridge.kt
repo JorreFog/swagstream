@@ -35,7 +35,7 @@ object NativeBridge {
     @JvmStatic external fun sessionStop(session: Long)
     /** One-line stats for the overlay (cheap, call <= 2 Hz). */
     @JvmStatic external fun sessionStatsLine(session: Long): String
-    /** Session state: 0 connecting, 1 streaming, 2 reconnecting, 3 ended; plus ms since the last frame changed. */
+    /** out = [state (0 connecting, 1 streaming, 2 reconnecting, 3 ended), ms since the last new frame, hdr active 0/1] */
     @JvmStatic external fun sessionState(session: Long, out: LongArray)
     @JvmStatic external fun sessionDumpCsv(session: Long, dir: String): Boolean
 
@@ -50,6 +50,8 @@ object NativeBridge {
     /** contacts = [id, x, y, pressure] * n, x/y/pressure 0..65535 */
     @JvmStatic external fun sendTouch(session: Long, contacts: IntArray, count: Int, eventTimeNanos: Long)
 
+    /** Ask the host to switch the running stream to HDR10 PQ (true) or SDR BT.709 (false) via REQUEST_CONFIG. */
+    @JvmStatic external fun sessionRequestHdr(session: Long, hdr: Boolean)
     @JvmStatic external fun sessionSetLink(session: Long, rssiDbm: Int, linkMbps: Int)
 
     /** Set by the stream activity; called from the native session thread on host RUMBLE. */

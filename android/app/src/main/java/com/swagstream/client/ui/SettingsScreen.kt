@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import com.swagstream.client.AppModel
 import com.swagstream.client.Screen
 import com.swagstream.client.data.Codec
+import com.swagstream.client.data.HdrMode
 import com.swagstream.client.data.Resolution
 import com.swagstream.client.data.StreamSettings
 import com.swagstream.client.data.TouchMode
@@ -75,7 +76,9 @@ fun SettingsScreen(model: AppModel) {
             "Auto = host congestion control. Above 70 Mbit/s the low-latency decoder is outside its rated range.",
         ) { set(s.copy(bitrateKbps = BITRATES.step(s.bitrateKbps, it))) }
         ChoiceRow("10-bit", onOff(s.tenBit), "Less banding at the same bitrate") { set(s.copy(tenBit = !s.tenBit)) }
-        ChoiceRow("HDR", onOff(s.hdr), "HDR10 tone-mapped on the host to this panel") { set(s.copy(hdr = !s.hdr)) }
+        ChoiceRow("HDR", s.hdrMode.label, "HDR10, tone-mapped on the host to this panel. Auto = on when the display supports HDR10") {
+            set(s.copy(hdrMode = HdrMode.entries.step(s.hdrMode, it)))
+        }
         ChoiceRow("Audio", onOff(s.audio)) { set(s.copy(audio = !s.audio)) }
         ChoiceRow("Touch screen", s.touchMode.label, "Touch, trackpad (relative mouse) or direct mouse") {
             set(s.copy(touchMode = TouchMode.entries.step(s.touchMode, it)))

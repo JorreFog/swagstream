@@ -3,6 +3,7 @@
 #include <android/native_window_jni.h>
 #include <jni.h>
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 
@@ -131,12 +132,13 @@ JNIEXPORT jlong JNICALL FN(sessionConnect)(JNIEnv* env, jclass, jstring addr, ji
     if (c.size() == 16) std::memcpy(p.client_id, c.data(), 16);
     if (h.size() == 16) std::memcpy(p.host_id, h.data(), 16);
     p.pair_key = jbytes(env, key);
-    jint cv[13]{};
-    if (caps && env->GetArrayLength(caps) >= 13) env->GetIntArrayRegion(caps, 0, 13, cv);
+    jint cv[14]{};
+    if (caps) env->GetIntArrayRegion(caps, 0, std::min<jsize>(14, env->GetArrayLength(caps)), cv);
     p.display_w = cv[0]; p.display_h = cv[1]; p.refresh_mhz = cv[2];
     p.want_w = cv[3]; p.want_h = cv[4]; p.want_fps_mhz = cv[5];
     p.codec = cv[6]; p.bit_depth = cv[7]; p.bitrate_kbps = cv[8]; p.hdr = cv[9];
     p.panel_max_nits = cv[10]; p.panel_min_millinits = cv[11]; p.audio_channels = cv[12];
+    p.panel_avg_nits = cv[13];
     std::string err;
     auto s = Session::connect(p, &err);
     if (!s) { set_last_error(err); return 0; }
@@ -164,13 +166,17 @@ JNIEXPORT jstring JNICALL FN(sessionStatsLine)(JNIEnv* env, jclass, jlong h) {
 }
 
 JNIEXPORT void JNICALL FN(sessionState)(JNIEnv* env, jclass, jlong h, jlongArray out) {
-    if (!h || !out || env->GetArrayLength(out) < 2) return;
-    jlong v[2] = {jlong(S(h)->state()), jlong(S(h)->ms_since_frame_change())};
-    env->SetLongArrayRegion(out, 0, 2, v);
+    if (!h || !out) return;
+    jlong v[3] = {jlong(S(h)->state()), jlong(S(h)->ms_since_frame_change()), S(h)->hdr_active() ? 1 : 0};
+    env->SetLongArrayRegion(out, 0, std::min<jsize>(3, env->GetArrayLength(out)), v);
 }
 
 JNIEXPORT jboolean JNICALL FN(sessionDumpCsv)(JNIEnv* env, jclass, jlong h, jstring dir) {
     return h && S(h)->dump_csv(jstr(env, dir));
+}
+
+JNIEXPORT void JNICALL FN(sessionRequestHdr)(JNIEnv*, jclass, jlong h, jboolean hdr) {
+    if (h) S(h)->request_hdr(hdr);
 }
 
 JNIEXPORT void JNICALL FN(sessionSetLink)(JNIEnv*, jclass, jlong h, jint rssi, jint mbps) {

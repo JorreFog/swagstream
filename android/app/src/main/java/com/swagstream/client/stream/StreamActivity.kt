@@ -150,16 +150,28 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         val hostId = intent.getStringExtra(EXTRA_HOST_ID).orEmpty().ifEmpty { saved?.hostId.orEmpty() }
         val m = windowManager.currentWindowMetrics.bounds
         val hdrCaps = display?.hdrCapabilities
+        val types = hdrCaps?.supportedHdrTypes ?: intArrayOf()
+        val panelHdr10 = android.view.Display.HdrCapabilities.HDR_TYPE_HDR10 in types
+        val panelHlg = android.view.Display.HdrCapabilities.HDR_TYPE_HLG in types
+        val wantHdr = when (settings.hdrMode) {
+            com.swagstream.client.data.HdrMode.AUTO -> panelHdr10
+            com.swagstream.client.data.HdrMode.ON -> true
+            com.swagstream.client.data.HdrMode.OFF -> false
+        }
+        // PROTOCOL caps.hdr: bit0 HDR10 PQ, bit1 HLG (only what the panel can show; ON forces PQ)
+        val hdrBits = if (!wantHdr) 0 else (if (panelHdr10 || settings.hdrMode == com.swagstream.client.data.HdrMode.ON) 1 else 0) or (if (panelHlg) 2 else 0)
+        Log.i(TAG, "display HDR types=${types.joinToString()} max=${hdrCaps?.desiredMaxLuminance} avg=${hdrCaps?.desiredMaxAverageLuminance} min=${hdrCaps?.desiredMinLuminance} mode=${settings.hdrMode} -> caps.hdr=$hdrBits")
         val caps = intArrayOf(
             maxOf(m.width(), m.height()), minOf(m.width(), m.height()),
             ((display?.refreshRate ?: 120f) * 1000f).toInt(),
             settings.resolution.width, settings.resolution.height, settings.fps * 1000,
-            if (settings.codec.name == "AV1") 2 else 1, if (settings.tenBit || settings.hdr) 10 else 8,
+            if (settings.codec.name == "AV1") 2 else 1, if (settings.tenBit || hdrBits != 0) 10 else 8,
             settings.bitrateKbps,
-            if (settings.hdr) 1 else 0,
+            hdrBits,
             (hdrCaps?.desiredMaxLuminance ?: 0f).toInt(),
             ((hdrCaps?.desiredMinLuminance ?: 0f) * 1000f).toInt(),
             if (settings.audio) 2 else 0,
+            (hdrCaps?.desiredMaxAverageLuminance ?: 0f).toInt(),
         )
         connectThread = Thread({
             val s = NativeBridge.sessionConnect(addr, port, ClientIdentity.id(this),
@@ -200,8 +212,13 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         acquireWifiLocks()
     }
 
+    private var csvDumped = false
+
     override fun onPause() {
         super.onPause()
+        // dump harness CSVs while the video session still exists (the surface goes away right after onPause)
+        val s = session
+        if (s != 0L && harnessPeriod > 0 && !csvDumped) { csvDumped = true; NativeBridge.harnessStop(s); dumpCsv(s) }
         releaseWifiLocks()
         setKeepOn(false)
     }
@@ -219,7 +236,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         val s = session
         session = 0L
         if (s != 0L) {
-            if (harnessPeriod > 0) dumpCsv(s)
+            if (harnessPeriod > 0 && !csvDumped) dumpCsv(s)
             NativeBridge.sessionStop(s)
         }
         super.onDestroy()
@@ -293,14 +310,16 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var statsShiftX = 0
     private var statsShiftY = 0
     private var lastShift = 0L
-    private val stateBuf = LongArray(2)
+    private val stateBuf = LongArray(3)
+    /** current stream is HDR10 PQ (from the host's STREAM_CONFIG) */
+    private var hdrActive = false
 
     private val tick = object : Runnable {
         override fun run() {
             val s = session
             if (s != 0L) {
                 NativeBridge.sessionState(s, stateBuf)
-                state = stateBuf[0]; msSinceFrameChange = stateBuf[1]
+                state = stateBuf[0]; msSinceFrameChange = stateBuf[1]; hdrActive = stateBuf[2] != 0L
             }
             val now = SystemClock.uptimeMillis()
             val idleInput = now - lastLocalInput
@@ -420,6 +439,13 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                     touchMode = touch.mode,
                     onResume = { closeMenu() },
                     onStats = { toggleStats(); closeMenu() },
+                    hdrOn = hdrActive,
+                    onHdr = {
+                        // test 6: mid-session SDR<->HDR switch, no restart (host answers with a new STREAM_CONFIG + IDR)
+                        val s = session
+                        if (s != 0L) NativeBridge.sessionRequestHdr(s, !hdrActive)
+                        closeMenu()
+                    },
                     onTouchMode = { touch.mode = TouchMode.entries[(touch.mode.ordinal + 1) % TouchMode.entries.size]; closeMenu() },
                     onDisconnect = { finish() },
                 )

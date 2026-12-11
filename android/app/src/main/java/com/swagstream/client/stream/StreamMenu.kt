@@ -24,8 +24,8 @@ import com.swagstream.client.ui.Swag
 /** In-stream menu: small, dark, left edge (moves nothing bright over the picture); auto-hides after 8 s. */
 @Composable
 fun StreamMenu(
-    statsOn: Boolean, touchMode: TouchMode,
-    onResume: () -> Unit, onStats: () -> Unit, onTouchMode: () -> Unit, onDisconnect: () -> Unit,
+    statsOn: Boolean, touchMode: TouchMode, hdrOn: Boolean,
+    onResume: () -> Unit, onStats: () -> Unit, onHdr: () -> Unit, onTouchMode: () -> Unit, onDisconnect: () -> Unit,
 ) {
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
@@ -33,6 +33,7 @@ fun StreamMenu(
         Column(Modifier.padding(32.dp).width(300.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             FocusCard(onResume, Modifier.focusRequester(first)) { Label("Resume") }
             FocusCard(onStats) { Label(if (statsOn) "Hide stats" else "Show stats") }
+            FocusCard(onHdr) { Label(if (hdrOn) "HDR: on (switch to SDR)" else "HDR: off (switch to HDR10)") }
             FocusCard(onTouchMode) { Label("Touch: ${touchMode.label}") }
             FocusCard(onDisconnect) { Label("Disconnect", color = Swag.Bad) }
             Label("Select+Start: menu   Select+R1: stats", color = Swag.TextDim, size = 11)

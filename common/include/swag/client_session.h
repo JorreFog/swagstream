@@ -83,6 +83,8 @@ public:
     void send_keyboard(const KeyboardState& s);
     void send_touch(const TouchState& s);
     void request_idr();
+    // REQUEST_CONFIG (PROTOCOL §7.2): fields left 0 = no preference. HDR toggle: transfer 16 = HDR10 PQ, 1 = SDR.
+    void request_config(const StreamConfig& want);
     void send_vsync_report(const VsyncReport& r);
 
     // Stats access (thread-safe snapshots).

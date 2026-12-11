@@ -27,6 +27,7 @@ struct ConnectParams {
     int want_w = 1920, want_h = 1080, want_fps_mhz = 120000;
     int codec = 1, bit_depth = 10, bitrate_kbps = 0, hdr = 0;
     int panel_max_nits = 0, panel_min_millinits = 0, audio_channels = 2;
+    int panel_avg_nits = 0;   // not in CLIENT_CAPS v0 yet (requested from host-session-net)
 };
 
 enum class SessionState : int { Connecting = 0, Streaming = 1, Reconnecting = 2, Ended = 3 };
@@ -55,6 +56,8 @@ public:
     int64_t ms_since_frame_change() const;
     bool dump_csv(const std::string& dir);
     // Wi-Fi facts from Kotlin (1 Hz) for CLIENT_STATS
+    virtual bool hdr_active() const { return false; }
+    virtual void request_hdr(bool) {}
     void set_link(int rssi_dbm, int link_mbps) { rssi_ = rssi_dbm; link_mbps_ = link_mbps; }
 
     // input entry points (PROTOCOL §8); default = local InputSender (offline), NetSession uses common/

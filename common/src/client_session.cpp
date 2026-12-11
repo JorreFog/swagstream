@@ -505,6 +505,8 @@ void ClientSession::request_idr() {
     queue_ctrl(MsgType::RequestIdr, b, true);
 }
 
+void ClientSession::request_config(const StreamConfig& want) { queue_ctrl(MsgType::RequestConfig, want.encode(), true); }
+
 void ClientSession::send_vsync_report(const VsyncReport& r) { queue_ctrl(MsgType::VsyncReport, r.encode(), false); }
 
 ReassemblerStats ClientSession::video_stats() const {
