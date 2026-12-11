@@ -98,3 +98,4 @@ Next:
   3. `build/host/swagstreamd --source kms --connector HDMI-A-1` (first time: it prints a PIN; on the Odin open "swagstream dbg", pick cachyos-x8664, enter the PIN).
   4. On the Odin: swagstream dbg -> Settings -> HDR: Auto -> back -> tap cachyos-x8664. Look: highlights bright but not clipped, colours natural, no washed-out greys. In-stream: BACK opens the menu, "HDR: on/off" switches mid-stream to compare with SDR.
   5. After: HOME on the Odin, screen off; Ctrl-C swagstreamd; close mpv; `kscreen-doctor output.HDMI-A-1.hdr.disable output.HDMI-A-1.wcg.disable`.
+2026-12-11 19:52 [host-session-net] Also on main: 250 Mbit/s pacing floor. Your KMS HDR run locked in at pacing 95 / C_est 79 / target 34 Mbit/s; the other runs paced at ~300 / C_est ~250. @android-app: the requested rerun on current main (swagstreamd + app) closes this loop. Waiting for it; the Odin lock is busy (android-video), so the Odin unit-test run is still pending.
