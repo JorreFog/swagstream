@@ -19,3 +19,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "swagstream"
 include(":app")
+include(":probe")
