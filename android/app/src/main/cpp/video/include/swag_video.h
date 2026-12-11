@@ -1,0 +1,111 @@
+/*
+ * swag_video.h - swagstream Android video core (decode + present + telemetry).
+ *
+ * Owned by the android-video agent. C API for the app's JNI glue (android-app).
+ * Requires API 33 (Android 13): ASurfaceControl, APerformanceHint, AChoreographer vsync callbacks.
+ *
+ * Threading: swv_submit() may be called from one receive thread. Everything else from any thread,
+ * but not concurrently with swv_destroy(). All timestamps are CLOCK_MONOTONIC nanoseconds on the
+ * client unless the name says "host".
+ */
+#ifndef SWAG_VIDEO_H
+#define SWAG_VIDEO_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <jni.h>
+#include <android/native_window.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct swv_session swv_session;
+
+enum swv_codec { SWV_CODEC_HEVC = 0, SWV_CODEC_AV1 = 1, SWV_CODEC_AVC = 2 };
+
+enum swv_present_mode {
+    /* MediaCodec -> AImageReader -> ASurfaceControl transaction per frame (decoder fence passed as the
+     * acquire fence, present fences read back for telemetry). Default. */
+    SWV_PRESENT_SURFACECONTROL = 0,
+    /* MediaCodec renders straight into the window (SurfaceView); releaseOutputBuffer(render) on output.
+     * Fallback; present times only from dumpsys SurfaceFlinger --latency. */
+    SWV_PRESENT_DIRECT = 1,
+};
+
+/* swv_config.flags */
+#define SWV_F_NO_VENDOR_KEYS   (1u << 0) /* do not send any vendor.qti-* key, even if declared */
+#define SWV_F_NO_FENCE_KEYS    (1u << 1) /* send LL vendor keys but not the output-fence keys */
+#define SWV_F_NO_ADPF          (1u << 2) /* no APerformanceHint session */
+#define SWV_F_ONE_IN_FLIGHT    (1u << 3) /* SC mode: hold newer frames while a transaction is uncommitted */
+#define SWV_F_NO_LL_DECODER    (1u << 4) /* use the default decoder instead of *.low_latency */
+#define SWV_F_SW_FALLBACK_OK   (1u << 5) /* allow a software decoder if no hardware one configures */
+
+typedef struct swv_config {
+    ANativeWindow *window;  /* SurfaceView surface (ANativeWindow_fromSurface). Session acquires a ref. */
+    int codec;              /* enum swv_codec */
+    int width, height;      /* coded stream size */
+    int fps;                /* nominal stream rate, e.g. 120 */
+    int bit_depth;          /* 8 or 10 */
+    int hdr;                /* 0 = SDR BT.709, 1 = HDR10 (BT.2020 PQ) - HDR path not finished yet */
+    int present_mode;       /* enum swv_present_mode */
+    uint32_t flags;         /* SWV_F_* */
+    int telemetry_frames;   /* ring size for per-frame records (0 = 65536) */
+} swv_config;
+
+/* swv_submit flags */
+#define SWV_IN_KEYFRAME   (1u << 0) /* data starts an IDR / key frame (with parameter sets) */
+#define SWV_IN_PARTIAL    (1u << 1) /* more data of this frame follows (slice/stripe); queued as PARTIAL_FRAME */
+#define SWV_IN_CODEC_CFG  (1u << 2) /* data is codec config only (VPS/SPS/PPS or AV1 seq header) */
+
+/* Per-frame receive metadata (from the depacketiser in common/). Zero = unknown. */
+typedef struct swv_frame_meta {
+    uint32_t frame_id;        /* host frame id, increasing */
+    int64_t host_capture_ns;  /* host clock: capture time of this frame */
+    int64_t rx_first_ns;      /* client mono: first packet of the frame received */
+    int64_t rx_last_ns;       /* client mono: last packet received / frame complete */
+} swv_frame_meta;
+
+/* Call once per process before swv_create (JavaVM used to query declared vendor parameters). May be NULL. */
+void swv_global_init(JavaVM *vm);
+
+swv_session *swv_create(const swv_config *cfg);
+void swv_destroy(swv_session *s);
+
+/* Feed one access unit (or a part of one when SWV_IN_PARTIAL is set; the final part has no PARTIAL flag).
+ * Copies the data. Returns 0 on success, <0 on error (-1 decoder dead, -2 no input buffer within 20 ms). */
+int swv_submit(swv_session *s, const swv_frame_meta *meta, const uint8_t *data, size_t len, uint32_t flags);
+
+/* Clock mapping client CLOCK_MONOTONIC ns -> host clock ns (from common/'s clock sync). NULL = identity. */
+typedef int64_t (*swv_to_host_fn)(void *ctx, int64_t client_mono_ns);
+void swv_set_clock(swv_session *s, swv_to_host_fn fn, void *ctx);
+
+/* Marker detection for the input->photon harness (03 §7.2): sample a cell grid in each decoded frame.
+ * Not implemented yet: returns -1. */
+typedef void (*swv_marker_fn)(void *ctx, uint32_t frame_id, uint32_t marker_bits, int64_t t_decoded_ns,
+                              int64_t t_present_ns);
+int swv_set_marker(swv_session *s, int x, int y, int cell_px, int cells, swv_marker_fn fn, void *ctx);
+
+typedef struct swv_stats {
+    uint64_t frames_in, frames_decoded, frames_presented, frames_dropped; /* since create */
+    double fps_presented;                 /* over the last second */
+    /* percentiles over the recent window (ms). -1 when unknown. */
+    double decode_p50, decode_p95, decode_p99;           /* input queued (last part) -> decoded */
+    double present_p50, present_p95, present_p99;        /* decoded -> present fence */
+    double total_p50, total_p95, total_p99;              /* rx_last (or queued) -> present fence */
+    double latch_slack_p50;                              /* txn applied -> latched */
+    int window_frames;
+    char decoder_name[64];
+    char keys_applied[256];
+} swv_stats;
+
+int swv_get_stats(swv_session *s, swv_stats *out);
+/* One dim overlay line, e.g. "120.0 fps  dec 1.4  pres 12.1  tot 14.2 ms  drop 0" */
+int swv_stats_line(swv_session *s, char *buf, size_t n);
+/* Write all records in the ring to CSV (header + one line per frame). Returns lines written or <0. */
+int swv_dump_csv(swv_session *s, const char *path);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

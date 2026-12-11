@@ -1,0 +1,213 @@
+// swagstream video test app: plays a local clip through the real swagvideo path at a fixed rate, as if it
+// arrived from the network, and writes per-frame telemetry. Launch:
+//   adb shell am start -n dev.swagstream.videotest/.TestActivity --es args "mode=sc secs=20"
+// Args (space separated key=value): clip=<file in externalDataPath> mode=sc|direct fps=120 secs=20
+//   novendor=1 nofence=1 noadpf=1 oneinflight=1 nolldec=1 parts=N (split each AU into N NAL-aligned parts fed
+//   over spread_us) spread_us=1000 bright=0.05 out=<name> (CSV + summary into externalDataPath)
+#include <android/native_window_jni.h>
+#include <fcntl.h>
+#include <media/NdkMediaExtractor.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <map>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "../swv_internal.h"
+#include "swag_video.h"
+
+#define TLOG(...) __android_log_print(ANDROID_LOG_INFO, "swvtest", __VA_ARGS__)
+
+namespace {
+
+ANativeWindow *g_win = nullptr;
+std::atomic<bool> g_quit{false};
+std::map<std::string, std::string> g_args;
+std::string g_dir;
+
+std::string arg(const char *k, const char *def) {
+    auto it = g_args.find(k);
+    return it == g_args.end() ? def : it->second;
+}
+int argi(const char *k, int def) { return atoi(arg(k, std::to_string(def).c_str()).c_str()); }
+
+void parse_args(const std::string &s) {
+    size_t i = 0;
+    while (i < s.size()) {
+        size_t j = s.find(' ', i);
+        if (j == std::string::npos) j = s.size();
+        std::string kv = s.substr(i, j - i);
+        size_t e = kv.find('=');
+        if (e != std::string::npos) g_args[kv.substr(0, e)] = kv.substr(e + 1);
+        i = j + 1;
+    }
+}
+
+struct Sample { std::vector<uint8_t> d; bool key; };
+
+// Split an Annex-B access unit into up to n parts at NAL start codes (simulates per-slice arrival).
+std::vector<std::pair<size_t, size_t>> split_parts(const std::vector<uint8_t> &d, int n) {
+    std::vector<size_t> starts;
+    for (size_t i = 0; i + 3 < d.size(); i++) {
+        if (d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1) { starts.push_back(i > 0 && d[i - 1] == 0 ? i - 1 : i); i += 2; }
+    }
+    std::vector<std::pair<size_t, size_t>> out;
+    if (n <= 1 || starts.size() < 2) { out.push_back({0, d.size()}); return out; }
+    // group NALs into n parts of roughly equal size
+    size_t target = d.size() / n, cur = 0;
+    for (size_t k = 1; k < starts.size(); k++) {
+        if (starts[k] - cur >= target && (int)out.size() < n - 1) { out.push_back({cur, starts[k] - cur}); cur = starts[k]; }
+    }
+    out.push_back({cur, d.size() - cur});
+    return out;
+}
+
+void sleep_until(int64_t t) {
+    struct timespec ts{(time_t)(t / 1000000000LL), (long)(t % 1000000000LL)};
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {}
+}
+
+std::string run() {
+    std::string clip = g_dir + "/" + arg("clip", "clip_hevc.mp4");
+    int fd = open(clip.c_str(), O_RDONLY);
+    if (fd < 0) { return "error=no_clip path=" + clip; }
+    struct stat sb;
+    fstat(fd, &sb);
+    AMediaExtractor *ex = AMediaExtractor_new();
+    AMediaExtractor_setDataSourceFd(ex, fd, 0, sb.st_size);
+    AMediaFormat *tf = AMediaExtractor_getTrackFormat(ex, 0);
+    const char *mime = nullptr;
+    int32_t w = 0, h = 0;
+    AMediaFormat_getString(tf, AMEDIAFORMAT_KEY_MIME, &mime);
+    AMediaFormat_getInt32(tf, AMEDIAFORMAT_KEY_WIDTH, &w);
+    AMediaFormat_getInt32(tf, AMEDIAFORMAT_KEY_HEIGHT, &h);
+    std::string smime = mime ? mime : "";
+    std::vector<uint8_t> csd;
+    void *cp = nullptr;
+    size_t cl = 0;
+    if (AMediaFormat_getBuffer(tf, "csd-0", &cp, &cl) && cl) csd.assign((uint8_t *)cp, (uint8_t *)cp + cl);
+    AMediaExtractor_selectTrack(ex, 0);
+    std::vector<Sample> samples;
+    std::vector<uint8_t> buf(4 << 20);
+    for (;;) {
+        ssize_t n = AMediaExtractor_readSampleData(ex, buf.data(), buf.size());
+        if (n < 0) break;
+        uint32_t fl = AMediaExtractor_getSampleFlags(ex);
+        samples.push_back({std::vector<uint8_t>(buf.begin(), buf.begin() + n), (fl & AMEDIAEXTRACTOR_SAMPLE_FLAG_SYNC) != 0});
+        AMediaExtractor_advance(ex);
+    }
+    AMediaFormat_delete(tf);
+    AMediaExtractor_delete(ex);
+    close(fd);
+    size_t total = 0;
+    for (auto &s : samples) total += s.d.size();
+    TLOG("clip %s %s %dx%d samples=%zu avg=%zu B csd=%zu", clip.c_str(), smime.c_str(), w, h, samples.size(),
+         samples.empty() ? 0 : total / samples.size(), csd.size());
+    if (samples.empty()) { return "error=empty_clip"; }
+
+    int fps = argi("fps", 120);
+    swv_config cfg{};
+    cfg.window = g_win;
+    cfg.codec = smime == "video/av01" ? SWV_CODEC_AV1 : smime == "video/avc" ? SWV_CODEC_AVC : SWV_CODEC_HEVC;
+    cfg.width = w;
+    cfg.height = h;
+    cfg.fps = fps;
+    cfg.bit_depth = argi("bits", 10);
+    cfg.present_mode = arg("mode", "sc") == "direct" ? SWV_PRESENT_DIRECT : SWV_PRESENT_SURFACECONTROL;
+    if (argi("novendor", 0)) cfg.flags |= SWV_F_NO_VENDOR_KEYS;
+    if (argi("nofence", 0)) cfg.flags |= SWV_F_NO_FENCE_KEYS;
+    if (argi("noadpf", 0)) cfg.flags |= SWV_F_NO_ADPF;
+    if (argi("oneinflight", 0)) cfg.flags |= SWV_F_ONE_IN_FLIGHT;
+    if (argi("nolldec", 0)) cfg.flags |= SWV_F_NO_LL_DECODER;
+    swv_session *s = swv_create(&cfg);
+    if (!s) { return "error=create_failed"; }
+
+    int secs = argi("secs", 20), parts = argi("parts", 1), spread_us = argi("spread_us", 1000);
+    int64_t period = 1000000000LL / fps;
+    swv_frame_meta m{};
+    if (!csd.empty() && cfg.codec != SWV_CODEC_AV1) {
+        m.frame_id = 0;
+        swv_submit(s, &m, csd.data(), csd.size(), SWV_IN_CODEC_CFG);
+    }
+    int64_t t0 = swv::now_ns() + 50000000LL, next_log = t0 + 1000000000LL;
+    int64_t frames = (int64_t)secs * fps;
+    int fails = 0;
+    TLOG("feeding %lld frames at %d fps, parts=%d", (long long)frames, fps, parts);
+    int64_t i = 0;
+    for (i = 0; i < frames && !g_quit.load(); i++) {
+        int64_t t = t0 + i * period;
+        sleep_until(t);
+        const Sample &smp = samples[i % samples.size()];
+        m.frame_id = (uint32_t)i;
+        m.host_capture_ns = t;
+        m.rx_first_ns = swv::now_ns();
+        m.rx_last_ns = 0;
+        auto ps = split_parts(smp.d, parts);
+        for (size_t k = 0; k < ps.size(); k++) {
+            bool last = k + 1 == ps.size();
+            if (k > 0) sleep_until(t + (int64_t)spread_us * 1000 * (int64_t)k / (int64_t)(ps.size() - 1));
+            if (last) m.rx_last_ns = swv::now_ns();
+            int r = swv_submit(s, &m, smp.d.data() + ps[k].first, ps[k].second,
+                               (smp.key ? SWV_IN_KEYFRAME : 0) | (last ? 0 : SWV_IN_PARTIAL));
+            if (r < 0 && ++fails < 10) TLOG("submit %lld part %zu -> %d", (long long)i, k, r);
+        }
+        if (t >= next_log) {
+            char line[160];
+            swv_stats_line(s, line, sizeof line);
+            TLOG("%s", line);
+            next_log += 1000000000LL;
+        }
+    }
+    TLOG("fed %lld frames (quit=%d)", (long long)i, (int)g_quit.load());
+    if (g_quit.load()) { swv_destroy(s); return "aborted"; }
+    usleep(300000);  // let the last presents land
+    swv_stats st;
+    swv_get_stats(s, &st);
+    std::string out = arg("out", "run");
+    std::string csv = g_dir + "/" + out + ".csv";
+    int lines = swv_dump_csv(s, csv.c_str());
+    char res[1024];
+    snprintf(res, sizeof res,
+             "out=%s decoder=%s keys=[%s] in=%llu dec=%llu shown=%llu dropped=%llu fails=%d "
+             "decode_ms=%.2f/%.2f/%.2f present_ms=%.2f/%.2f/%.2f total_ms=%.2f/%.2f/%.2f latch_slack_ms=%.2f csv_lines=%d",
+             out.c_str(), st.decoder_name, st.keys_applied, (unsigned long long)st.frames_in,
+             (unsigned long long)st.frames_decoded, (unsigned long long)st.frames_presented,
+             (unsigned long long)st.frames_dropped, fails, st.decode_p50, st.decode_p95, st.decode_p99, st.present_p50,
+             st.present_p95, st.present_p99, st.total_p50, st.total_p95, st.total_p99, st.latch_slack_p50, lines);
+    swv_destroy(s);
+    return res;
+}
+
+}  // namespace
+
+extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *) {
+    swv_global_init(vm);
+    return JNI_VERSION_1_6;
+}
+
+extern "C" JNIEXPORT jstring JNICALL Java_dev_swagstream_videotest_TestActivity_nativeRun(JNIEnv *env, jclass,
+                                                                                          jobject surface,
+                                                                                          jstring jargs, jstring jdir) {
+    const char *a = env->GetStringUTFChars(jargs, nullptr);
+    const char *d = env->GetStringUTFChars(jdir, nullptr);
+    g_args.clear();
+    parse_args(a);
+    g_dir = d;
+    env->ReleaseStringUTFChars(jargs, a);
+    env->ReleaseStringUTFChars(jdir, d);
+    g_quit = false;
+    g_win = ANativeWindow_fromSurface(env, surface);
+    std::string r = run();
+    ANativeWindow_release(g_win);
+    g_win = nullptr;
+    return env->NewStringUTF(r.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL Java_dev_swagstream_videotest_TestActivity_nativeStop(JNIEnv *, jclass) {
+    g_quit = true;
+}

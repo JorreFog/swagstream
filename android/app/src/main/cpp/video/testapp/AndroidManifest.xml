@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- swagstream video test app (android-video): one SurfaceView + native code. Not the product app. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.swagstream.videotest" android:versionCode="1" android:versionName="0.1">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="33" />
+    <application android:label="swag video test" android:hasCode="true"
+        android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+        <activity android:name=".TestActivity" android:exported="true"
+            android:screenOrientation="landscape" android:showWhenLocked="true" android:turnScreenOn="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
