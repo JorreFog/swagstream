@@ -381,11 +381,13 @@ public:
             }
             if (fb == 0) continue;  // idle: nothing changed on screen
             last_fb = fb;
-            credit = std::min(1.0, credit + double(detect - last_t) / double(period));
+            // Credit limiter: steady state passes at most cfg.fps, but keeps up to half a frame of phase
+            // so jittery commits (e.g. a late frame followed by an early one) are not dropped.
+            credit = std::min(1.5, credit + double(detect - last_t) / double(period));
             last_t = detect;
             // Only rate-limit when the plug refreshes faster than the stream (e.g. 240 Hz plug, 120 fps
             // stream); at equal rates commit jitter must not cost frames.
-            if (limit && credit < 0.95) {
+            if (limit && credit < 0.5) {
                 std::lock_guard<std::mutex> l(mu);
                 dropped++;
                 continue;
