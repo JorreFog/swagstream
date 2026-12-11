@@ -19,8 +19,25 @@ if(EXISTS "${SWAG_ROOT}/common/CMakeLists.txt")
 endif()
 
 # ---- video path (android-video) ----
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/video/CMakeLists.txt")
+# Contract (BOARD 2026-12-11): public header video/swag_video.h; sources = every *.c/*.cpp under video/
+# except video/testapp/. If android-video adds its own video/CMakeLists.txt defining `swagvideo`, that wins.
+set(SWAG_VIDEO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/video")
+if(EXISTS "${SWAG_VIDEO_DIR}/CMakeLists.txt")
     add_subdirectory(video)
+elseif(EXISTS "${SWAG_VIDEO_DIR}/swag_video.h")
+    file(GLOB_RECURSE SWAG_VIDEO_SOURCES CONFIGURE_DEPENDS "${SWAG_VIDEO_DIR}/*.c" "${SWAG_VIDEO_DIR}/*.cpp")
+    list(FILTER SWAG_VIDEO_SOURCES EXCLUDE REGEX "/video/testapp/")
+    if(SWAG_VIDEO_SOURCES)
+        add_library(swagvideo STATIC ${SWAG_VIDEO_SOURCES})
+    else()
+        add_library(swagvideo INTERFACE)
+    endif()
+    if(SWAG_VIDEO_SOURCES)
+        target_include_directories(swagvideo PUBLIC "${SWAG_VIDEO_DIR}")
+        target_link_libraries(swagvideo PUBLIC mediandk android log EGL GLESv3)
+    else()
+        target_include_directories(swagvideo INTERFACE "${SWAG_VIDEO_DIR}")
+    endif()
 endif()
 
 find_package(oboe REQUIRED CONFIG)
