@@ -169,10 +169,25 @@ our CSC runs on the async-compute family at default priority (HIGH/REALTIME refu
 - Next lever: Vulkan global priority HIGH/REALTIME (needs CAP_SYS_NICE on the host binary) -> owner request.
   Every existing host has this cost too (all do GL/Vulkan CSC + CUDA NVENC at default priority).
 
-## 6. Not yet measured / next
+## 6. HDR10 (M1): host side, tests 1/3/4/6/7 — details in docs/results/hdr.md
+
+- Colour state is read per stream from the connector (unprivileged): `Colorspace`, `HDR_OUTPUT_METADATA`
+  (eotf, primaries, max/min luminance, MaxCLL/FALL) and the plug EDID's HDR static metadata block (993.5 / 400 /
+  0.0153 nits). KWin HDR on HDMI-A-1 scans out AB30 (10-bit) BT.2020 PQ. Re-checked every 60 captured frames;
+  a change (KWin HDR on/off) re-creates the encoder with a new IDR, no restart.
+- CSC: PQ input passes through (BT.2020nc matrix, limited range, P010); FP16 input is treated as scRGB and encoded
+  to BT.2020 PQ (**untested: KWin never scanned out FP16 here**). Optional BT.2390 EETF (on max(R,G,B), ratio
+  applied in linear light) from the content max to the client display peak/min (`VideoConfig::display`,
+  `set_display()` mid-stream -> IDR).
+- NVENC: VUI 9/16/9 (HEVC + AV1), mastering display + CLL as HEVC SEI on every IDR; for AV1 NVENC 13.1 did NOT
+  emit the metadata OBUs (OBU dump), so we insert HDR_CLL + HDR_MDCV metadata OBUs after the sequence header.
+- KWin under-reports: HDR_OUTPUT_METADATA said max 400 nits while scan-out pixels reached ~764-800 nits (EDID peak
+  993). Content max therefore = max(metadata, EDID peak), and the stream's mastering max/MaxCLL are raised to it.
+
+## 7. Not yet measured / next
 
 - vblank=1 (after the owner's reboot): measure commit-poll vs vblank timestamps (true trigger delay).
-- Plug at 240 Hz with the credit limiter at 120 fps; VRR on the plug (EDID rewritten, needs replug/reboot).
+- VRR on the plug (EDID rewritten, needs replug/reboot).
 - Q7 with HIGH/REALTIME queue priority (needs CAP_SYS_NICE, see §5).
 - Composited desktop + real game capture check (overlay planes, cursor plane are not composited yet).
-- HDR10 (BT.2020 PQ, P010 + metadata).
+- HDR: FP16 scan-out path (no FP16 case seen yet); HLG passes signalling only (no HLG tone map).
