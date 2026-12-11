@@ -87,6 +87,8 @@ public:
     // Reference picture invalidation: frames with these ids (inputTimeStamp) are not used as references.
     bool invalidate(uint64_t frame_id, std::string* err);
     bool set_bitrate(uint32_t kbps, std::string* err);
+    // New colour config (VUI + HDR metadata) via nvEncReconfigureEncoder with reset + forced IDR.
+    bool set_color(const ColorInfo& c, std::string* err);
     const NvencCaps& caps() const { return caps_; }
     const NvencConfig& config() const { return cfg_; }
     std::string describe() const;
@@ -113,6 +115,7 @@ private:
     std::vector<uint32_t> slice_offsets_buf_;
     CUstream io_stream_ = nullptr;
     std::string stream_note_;
+    void apply_color();
     MASTERING_DISPLAY_INFO mastering_{};
     CONTENT_LIGHT_LEVEL cll_{};
 };

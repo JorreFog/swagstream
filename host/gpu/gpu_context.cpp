@@ -85,24 +85,29 @@ std::unique_ptr<GpuContext> GpuContext::create(std::string* err, bool high_prior
     vkGetPhysicalDeviceProperties2(g->phys, &p2);
     memcpy(g->uuid, idp.deviceUUID, VK_UUID_SIZE);
 
-    // Queue: prefer a compute-only family (async compute, doesn't queue behind graphics).
+    // Queue family policy (measured, docs/results/host-capture-encode.md §5): with REALTIME global priority
+    // (needs CAP_SYS_NICE) the graphics family wins under a GPU-bound game (CSC wait 1.66 -> 0.70 ms); REALTIME
+    // on the async-compute family did not help. Without it, async compute at default priority.
+    // SWAG_VK_QUEUE=async|graphics forces a family (A/B testing).
     vkGetPhysicalDeviceQueueFamilyProperties(g->phys, &n, nullptr);
     std::vector<VkQueueFamilyProperties> qf(n);
     vkGetPhysicalDeviceQueueFamilyProperties(g->phys, &n, qf.data());
-    int fam = -1;
-    for (uint32_t i = 0; i < n; i++)
-        if ((qf[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
-            fam = int(i);
-            g->async_compute = true;
-            break;
-        }
-    if (fam < 0)
-        for (uint32_t i = 0; i < n; i++)
-            if (qf[i].queueFlags & VK_QUEUE_COMPUTE_BIT) {
-                fam = int(i);
-                break;
-            }
-    g->queue_family = uint32_t(fam);
+    int fam_async = -1, fam_gfx = -1;
+    for (uint32_t i = 0; i < n; i++) {
+        bool comp = qf[i].queueFlags & VK_QUEUE_COMPUTE_BIT, gfx = qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT;
+        if (comp && !gfx && fam_async < 0) fam_async = int(i);
+        if (comp && gfx && fam_gfx < 0) fam_gfx = int(i);
+    }
+    if (fam_async < 0) fam_async = fam_gfx;
+    if (fam_gfx < 0) fam_gfx = fam_async;
+    const char* qenv = getenv("SWAG_VK_QUEUE");
+    std::string qmode = qenv ? qenv : "async";  // "auto" = graphics family when REALTIME is granted
+    auto pick = [&](bool realtime) {
+        int f = qmode == "graphics" ? fam_gfx : qmode == "async" ? fam_async : (realtime ? fam_gfx : fam_async);
+        g->queue_family = uint32_t(f);
+        g->async_compute = f != fam_gfx;
+    };
+    pick(false);
 
     std::vector<const char*> exts = {
         VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,     VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
@@ -136,7 +141,13 @@ std::unique_ptr<GpuContext> GpuContext::create(std::string* err, bool high_prior
     dci.ppEnabledExtensionNames = exts.data();
 
     VkResult r = VK_ERROR_INITIALIZATION_FAILED;
-    if (gp) {
+    // SWAG_VK_PRIORITY=realtime|high|default caps the level tried first (A/B testing).
+    const char* want_prio = getenv("SWAG_VK_PRIORITY");
+    // Default is NO global priority: at 19:35:09 on 2026-12-11 the GPU hit Xid 51 (BAD_TSG on runlist 0) +
+    // Xid 154 (reset required) seconds after a REALTIME channel on the graphics family started next to mpv and
+    // other GPU clients. Until that is understood, realtime/high are opt-in only.
+    std::string want = want_prio ? want_prio : "default";
+    if (gp && want != "default") {
         // REALTIME needs CAP_SYS_NICE on most drivers; fall back step by step.
         const std::pair<VkQueueGlobalPriorityKHR, const char*> levels[] = {
             {VK_QUEUE_GLOBAL_PRIORITY_REALTIME_KHR, "realtime"},
@@ -144,8 +155,11 @@ std::unique_ptr<GpuContext> GpuContext::create(std::string* err, bool high_prior
         };
         std::string tried;
         for (auto& [lvl, name] : levels) {
+            if (want == "high" && lvl == VK_QUEUE_GLOBAL_PRIORITY_REALTIME_KHR) continue;
             gpi.globalPriority = lvl;
             qci.pNext = &gpi;
+            pick(lvl == VK_QUEUE_GLOBAL_PRIORITY_REALTIME_KHR);
+            qci.queueFamilyIndex = g->queue_family;
             r = vkCreateDevice(g->phys, &dci, nullptr, &g->device);
             if (r == VK_SUCCESS) {
                 g->queue_priority = name + tried;
@@ -159,8 +173,14 @@ std::unique_ptr<GpuContext> GpuContext::create(std::string* err, bool high_prior
             dci.enabledExtensionCount = uint32_t(exts.size());
         }
     }
+    if (gp && want == "default") {
+        exts.pop_back();
+        dci.enabledExtensionCount = uint32_t(exts.size());
+    }
     if (r != VK_SUCCESS) {
         qci.pNext = nullptr;
+        pick(false);
+        qci.queueFamilyIndex = g->queue_family;
         VKR(vkCreateDevice(g->phys, &dci, nullptr, &g->device));
         g->queue_priority = "default" + g->queue_priority_note;
     }

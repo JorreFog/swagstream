@@ -196,29 +196,6 @@ bool NvencEncoder::init(const std::vector<gpu::EncoderSurface>& surfaces, std::s
     rc.multiPass = NV_ENC_MULTI_PASS_DISABLED;
     rc.lowDelayKeyFrameScale = 1;
     const NV_ENC_BIT_DEPTH depth = cfg_.ten_bit ? NV_ENC_BIT_DEPTH_10 : NV_ENC_BIT_DEPTH_8;
-    const bool hdr = cfg_.color.hdr;
-    if (!hdr) cfg_.color.transfer = 1;
-    if (hdr && cfg_.color.has_mastering) {
-        // HEVC SEI: chromaticities in 0.00002 (same as the HDMI infoframe), luminance in 0.0001 cd/m2.
-        // AV1 metadata: chromaticities 0.16 fixed point, max luminance 24.8, min 18.14.
-        const auto& c = cfg_.color;
-        auto chroma = [&](uint16_t v) -> uint16_t {
-            return cfg_.codec == VideoCodec::AV1 ? uint16_t(std::min(65535.0, v * 0.00002 * 65536.0 + 0.5)) : v;
-        };
-        mastering_.r = {chroma(c.primaries[0][0]), chroma(c.primaries[0][1])};
-        mastering_.g = {chroma(c.primaries[1][0]), chroma(c.primaries[1][1])};
-        mastering_.b = {chroma(c.primaries[2][0]), chroma(c.primaries[2][1])};
-        mastering_.whitePoint = {chroma(c.white[0]), chroma(c.white[1])};
-        if (cfg_.codec == VideoCodec::AV1) {
-            mastering_.maxLuma = c.max_lum_cd << 8;
-            mastering_.minLuma = uint32_t(double(c.min_lum_1e4) / 10000.0 * 16384.0 + 0.5);
-        } else {
-            mastering_.maxLuma = c.max_lum_cd * 10000u;
-            mastering_.minLuma = c.min_lum_1e4;
-        }
-        cll_.maxContentLightLevel = c.max_cll;
-        cll_.maxPicAverageLightLevel = c.max_fall;
-    }
     if (cfg_.codec == VideoCodec::HEVC) {
         auto& h = enc_cfg_.encodeCodecConfig.hevcConfig;
         h.idrPeriod = NVENC_INFINITE_GOPLENGTH;
@@ -237,11 +214,6 @@ bool NvencEncoder::init(const std::vector<gpu::EncoderSurface>& surfaces, std::s
         v.videoFormat = NV_ENC_VUI_VIDEO_FORMAT_UNSPECIFIED;
         v.videoFullRangeFlag = 0;
         v.colourDescriptionPresentFlag = 1;
-        v.colourPrimaries = hdr ? NV_ENC_VUI_COLOR_PRIMARIES_BT2020 : NV_ENC_VUI_COLOR_PRIMARIES_BT709;
-        v.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC(cfg_.color.transfer);
-        v.colourMatrix = hdr ? NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL : NV_ENC_VUI_MATRIX_COEFFS_BT709;
-        h.outputMasteringDisplay = hdr && cfg_.color.has_mastering;
-        h.outputMaxCll = hdr && cfg_.color.has_mastering;
         v.chromaSampleLocationFlag = 1;
         v.chromaSampleLocationTop = 0;
         v.chromaSampleLocationBot = 0;
@@ -257,11 +229,6 @@ bool NvencEncoder::init(const std::vector<gpu::EncoderSurface>& surfaces, std::s
         a.maxNumRefFramesInDPB = uint32_t(cfg_.dpb_frames);
         a.enableLTR = ltr_n > 0;
         a.ltrNumFrames = uint32_t(ltr_n);
-        a.colorPrimaries = hdr ? NV_ENC_VUI_COLOR_PRIMARIES_BT2020 : NV_ENC_VUI_COLOR_PRIMARIES_BT709;
-        a.transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC(cfg_.color.transfer);
-        a.matrixCoefficients = hdr ? NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL : NV_ENC_VUI_MATRIX_COEFFS_BT709;
-        a.outputMasteringDisplay = hdr && cfg_.color.has_mastering;
-        a.outputMaxCll = hdr && cfg_.color.has_mastering;
         a.colorRange = 0;
         a.chromaSamplePosition = 1;  // CSP_VERTICAL = left-cosited, matches our CSC
     } else {
@@ -275,6 +242,7 @@ bool NvencEncoder::init(const std::vector<gpu::EncoderSurface>& surfaces, std::s
         h.ltrNumFrames = uint32_t(ltr_n);
         h.ltrTrustMode = 0;
     }
+    apply_color();
 
     init_ = NV_ENC_INITIALIZE_PARAMS{};
     init_.version = NV_ENC_INITIALIZE_PARAMS_VER;
@@ -495,6 +463,70 @@ bool NvencEncoder::invalidate(uint64_t frame_id, std::string* err) {
     NVENCSTATUS s = api_.nvEncInvalidateRefFrames(enc_, frame_id);
     if (s != NV_ENC_SUCCESS) {
         *err = "nvEncInvalidateRefFrames: " + st(s);
+        return false;
+    }
+    return true;
+}
+
+void NvencEncoder::apply_color() {
+    const bool hdr = cfg_.color.hdr;
+    if (!hdr) cfg_.color.transfer = 1;
+    const bool md = hdr && cfg_.color.has_mastering;
+    if (md) {
+        // HEVC SEI: chromaticities in 0.00002 (same as the HDMI infoframe), luminance in 0.0001 cd/m2.
+        // AV1 metadata: chromaticities 0.16 fixed point, max luminance 24.8, min 18.14.
+        const auto& c = cfg_.color;
+        auto chroma = [&](uint16_t v) -> uint16_t {
+            return cfg_.codec == VideoCodec::AV1 ? uint16_t(std::min(65535.0, v * 0.00002 * 65536.0 + 0.5)) : v;
+        };
+        mastering_.r = {chroma(c.primaries[0][0]), chroma(c.primaries[0][1])};
+        mastering_.g = {chroma(c.primaries[1][0]), chroma(c.primaries[1][1])};
+        mastering_.b = {chroma(c.primaries[2][0]), chroma(c.primaries[2][1])};
+        mastering_.whitePoint = {chroma(c.white[0]), chroma(c.white[1])};
+        if (cfg_.codec == VideoCodec::AV1) {
+            mastering_.maxLuma = c.max_lum_cd << 8;
+            mastering_.minLuma = uint32_t(double(c.min_lum_1e4) / 10000.0 * 16384.0 + 0.5);
+        } else {
+            mastering_.maxLuma = c.max_lum_cd * 10000u;
+            mastering_.minLuma = c.min_lum_1e4;
+        }
+        cll_.maxContentLightLevel = c.max_cll;
+        cll_.maxPicAverageLightLevel = c.max_fall;
+    }
+    const auto prim = hdr ? NV_ENC_VUI_COLOR_PRIMARIES_BT2020 : NV_ENC_VUI_COLOR_PRIMARIES_BT709;
+    const auto trc = NV_ENC_VUI_TRANSFER_CHARACTERISTIC(cfg_.color.transfer);
+    const auto mat = hdr ? NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL : NV_ENC_VUI_MATRIX_COEFFS_BT709;
+    if (cfg_.codec == VideoCodec::HEVC) {
+        auto& h = enc_cfg_.encodeCodecConfig.hevcConfig;
+        auto& v = h.hevcVUIParameters;
+        v.colourPrimaries = prim;
+        v.transferCharacteristics = trc;
+        v.colourMatrix = mat;
+        h.outputMasteringDisplay = md;
+        h.outputMaxCll = md;
+    } else if (cfg_.codec == VideoCodec::AV1) {
+        auto& a = enc_cfg_.encodeCodecConfig.av1Config;
+        a.colorPrimaries = prim;
+        a.transferCharacteristics = trc;
+        a.matrixCoefficients = mat;
+        a.outputMasteringDisplay = md;
+        a.outputMaxCll = md;
+    }
+}
+
+bool NvencEncoder::set_color(const ColorInfo& c, std::string* err) {
+    gpu::GpuContext::CuScope scope(g_);
+    cfg_.color = c;
+    apply_color();
+    NV_ENC_RECONFIGURE_PARAMS rp{};
+    rp.version = NV_ENC_RECONFIGURE_PARAMS_VER;
+    rp.reInitEncodeParams = init_;
+    rp.reInitEncodeParams.encodeConfig = &enc_cfg_;
+    rp.resetEncoder = 1;
+    rp.forceIDR = 1;
+    NVENCSTATUS s = api_.nvEncReconfigureEncoder(enc_, &rp);
+    if (s != NV_ENC_SUCCESS) {
+        *err = "nvEncReconfigureEncoder (colour): " + st(s);
         return false;
     }
     return true;

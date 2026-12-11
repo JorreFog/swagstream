@@ -114,7 +114,9 @@ def main():
 
     # ---- decode one frame to P010-equivalent planar 10-bit
     w, h = int(st["width"]), int(st["height"])
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", a.stream, "-vf", "select=eq(n\\,%d)" % a.frame,
+    # -reinit_filter 0: after a mid-stream SDR->HDR switch ffmpeg would otherwise re-create the filter graph and
+    # silently convert BT.2020nc back to the first frame's BT.709 matrix (seen with ffmpeg 8).
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-reinit_filter", "0", "-i", a.stream, "-vf", "select=eq(n\\,%d)" % a.frame,
                           "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuv420p10le", "-"],
                          capture_output=True, check=True).stdout
     Y = memoryview(raw)[: w * h * 2].cast("H")

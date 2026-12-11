@@ -121,6 +121,8 @@ public:
     virtual void set_bitrate(uint32_t kbps) = 0;
     // Test pattern marker square on/off (latency harness: host flips it when the injected input arrives).
     virtual void set_marker(bool on) = 0;
+    // Switch SDR/HDR/Auto live (client toggled HDR): next frame is an IDR with the new colour config.
+    virtual void set_color(ColorMode m) = 0;
     // Client display volume changed (or arrived after create): new tone-map target + metadata, next frame is an IDR.
     virtual void set_display(const DisplayVolume& d) = 0;
 

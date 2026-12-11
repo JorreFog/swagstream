@@ -59,6 +59,8 @@ public:
     uint32_t cur_bitrate = 0;
     DisplayVolume want_display;
     bool display_changed = false;
+    ColorMode want_color = ColorMode::Auto;
+    bool color_changed = false;
     gpu::CscOptions csc_opt;
     std::atomic<bool> marker{false};
 
@@ -93,20 +95,7 @@ public:
         } else {
             pattern = gpu::TestPattern::create(*gpu, cfg.width, cfg.height, cfg.ten_bit, 3, err);
             if (!pattern) return false;
-            if (cfg.color == ColorMode::Hdr && cfg.ten_bit) {  // PQ test layout, mastered for 1000 nits BT.2020
-                pattern->set_hdr(true);
-                hdr_state.hdr = true;
-                hdr_state.eotf = 2;
-                hdr_state.bt2020 = true;
-                const uint16_t prim[3][2] = {{35400, 14600}, {8500, 39850}, {6550, 2300}};
-                memcpy(hdr_state.primaries, prim, sizeof prim);
-                hdr_state.white[0] = 15635;
-                hdr_state.white[1] = 16450;
-                hdr_state.max_lum = 1000;
-                hdr_state.min_lum = 50;  // 0.005 nits
-                hdr_state.max_cll = 1000;
-                hdr_state.max_fall = 203;
-            }
+            pattern_color();
         }
         display = cfg.display;
         if (!make_encoder(err)) return false;
@@ -117,6 +106,25 @@ public:
     capture::HdrInfo hdr_state;
 
     DisplayVolume display;
+
+    // Test pattern: HDR layout + its metadata when ColorMode::Hdr (PQ, mastered 1000 nits BT.2020), else SDR.
+    void pattern_color() {
+        bool on = cfg.color == ColorMode::Hdr && cfg.ten_bit;
+        pattern->set_hdr(on);
+        hdr_state = capture::HdrInfo{};
+        if (!on) return;
+        hdr_state.hdr = true;
+        hdr_state.eotf = 2;
+        hdr_state.bt2020 = true;
+        const uint16_t prim[3][2] = {{35400, 14600}, {8500, 39850}, {6550, 2300}};
+        memcpy(hdr_state.primaries, prim, sizeof prim);
+        hdr_state.white[0] = 15635;
+        hdr_state.white[1] = 16450;
+        hdr_state.max_lum = 1000;
+        hdr_state.min_lum = 50;  // 0.005 nits
+        hdr_state.max_cll = 1000;
+        hdr_state.max_fall = 203;
+    }
 
     float content_max(const capture::HdrInfo& h) const {
         if (cfg.content_max_nits > 0) return cfg.content_max_nits;
@@ -198,17 +206,37 @@ public:
         enc.reset();
         enc = encode::NvencEncoder::create(*gpu, ec, surfs, err);
         if (!enc) return false;
+        update_csc(ec.color);
+        need_idr = true;
+        return true;
+    }
+
+    void update_csc(const encode::ColorInfo& c) {
         csc_opt = gpu::CscOptions{};
-        if (ec.color.hdr) {  // BT.2020 non-constant-luminance matrix; PQ passes through (FP16 scRGB -> PQ)
+        if (c.hdr) {  // BT.2020 non-constant-luminance matrix; PQ passes through (FP16 scRGB -> PQ)
             csc_opt.kr = 0.2627f;
             csc_opt.kb = 0.0593f;
-            csc_opt.hdr_pq = ec.color.transfer == 16;
+            csc_opt.hdr_pq = c.transfer == 16;
             csc_opt.tone_map = csc_opt.hdr_pq && tone_mapping(hdr_state);
             csc_opt.src_max_nits = content_max(hdr_state);
             csc_opt.dst_max_nits = display.max_nits;
             csc_opt.dst_min_nits = display.min_nits;
         }
-        need_idr = true;
+    }
+
+    // Colour state or client display changed: reconfigure the live encoder (reset + IDR, ~ms); fall back to a
+    // new encoder session if the driver refuses.
+    bool recolor(std::string* err) {
+        encode::ColorInfo c = color_for(hdr_state);
+        if (enc->set_color(c, err)) {
+            update_csc(c);
+            need_idr = true;
+        } else {
+            fprintf(stderr, "swag video: %s -> re-creating the encoder\n", err->c_str());
+            if (!make_encoder(err)) return false;
+        }
+        std::lock_guard<std::mutex> l(mu);
+        make_desc();
         return true;
     }
 
@@ -260,6 +288,11 @@ public:
         want_bitrate = kbps;
     }
     void set_marker(bool on) override { marker = on; }
+    void set_color(ColorMode m) override {
+        std::lock_guard<std::mutex> l(mu);
+        want_color = m;
+        color_changed = true;
+    }
     void set_display(const DisplayVolume& d) override {
         std::lock_guard<std::mutex> l(mu);
         want_display = d;
@@ -305,18 +338,18 @@ public:
         std::string err;
         {
             std::unique_lock<std::mutex> l(mu);
-            if (display_changed) {
-                display_changed = false;
-                bool same = want_display == display;
-                display = want_display;
+            if (display_changed || color_changed) {
+                bool same = !((display_changed && !(want_display == display)) ||
+                              (color_changed && want_color != cfg.color));
+                if (display_changed) display = want_display;
+                if (color_changed) cfg.color = want_color;
+                display_changed = color_changed = false;
                 l.unlock();
-                if (!same) {
-                    if (!make_encoder(&err)) {
-                        fprintf(stderr, "swag video: re-create encoder: %s\n", err.c_str());
-                        return false;
-                    }
-                    std::lock_guard<std::mutex> l2(mu);
-                    make_desc();
+                if (!same && pattern) pattern_color();
+                if (!same && kms) hdr_state = kms->hdr();
+                if (!same && !recolor(&err)) {
+                    fprintf(stderr, "swag video: colour change: %s\n", err.c_str());
+                    return false;
                 }
             }
         }
@@ -538,12 +571,10 @@ public:
                 if (!(h == hdr_state)) {  // compositor switched SDR<->HDR or changed metadata: new encoder + IDR
                     hdr_state = h;
                     std::string e2;
-                    if (!make_encoder(&e2)) {
-                        fprintf(stderr, "swag video: re-create encoder: %s\n", e2.c_str());
+                    if (!recolor(&e2)) {
+                        fprintf(stderr, "swag video: colour change: %s\n", e2.c_str());
                         break;
                     }
-                    std::lock_guard<std::mutex> l(mu);
-                    make_desc();
                 }
             }
             capture::FrameDesc f;
