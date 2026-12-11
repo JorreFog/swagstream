@@ -24,6 +24,7 @@
 #include "swag_video.h"
 #include "swv_internal.h"
 #include "swv_marker.h"
+#include "swv_frontbuffer.h"
 
 using namespace swv;
 
@@ -69,6 +70,7 @@ struct swv_session {
     AImageReader *reader = nullptr;
     ANativeWindow *reader_window = nullptr;  // owned by reader
     ASurfaceControl *sc = nullptr;
+    swv::FrontBuffer *fb = nullptr;  // SWV_PRESENT_FRONTBUFFER
     int win_w = 0, win_h = 0;
 
     std::string decoder_name;
@@ -337,6 +339,11 @@ void on_error(AMediaCodec *, void *ud, media_status_t err, int32_t code, const c
 }  // namespace
 
 void swv_session::present_image(uint32_t id, AImage *img, int fence) {
+    if (fb) {
+        if (FrameRec *r = rec_if(id)) r->txn = now_ns();
+        fb->push(id, img, fence);
+        return;
+    }
     std::unique_lock<std::mutex> l(sc_mu);
     if ((cfg.flags & SWV_F_ONE_IN_FLIGHT) && uncommitted > 0) {
         if (stash) {
@@ -357,6 +364,7 @@ void swv_session::present_image(uint32_t id, AImage *img, int fence) {
         AImage_getCropRect(img, &crop);
         ARect src{crop.left, crop.top, crop.right, crop.bottom};
         ARect dst{0, 0, win_w, win_h};
+        if (cfg.dst_w > 0) dst = {cfg.dst_x, cfg.dst_y, cfg.dst_x + cfg.dst_w, cfg.dst_y + cfg.dst_h};
         ASurfaceTransaction_setGeometry(txn, sc, src, dst, 0);
         ASurfaceTransaction_setVisibility(txn, sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
         ASurfaceTransaction_setZOrder(txn, sc, 1);
@@ -366,7 +374,8 @@ void swv_session::present_image(uint32_t id, AImage *img, int fence) {
                                                            ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
                                                            ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS);
         geometry_set = true;
-        SWV_LOGI("SC geometry src %d,%d-%d,%d dst %dx%d", crop.left, crop.top, crop.right, crop.bottom, win_w, win_h);
+        SWV_LOGI("SC geometry src %d,%d-%d,%d dst %d,%d-%d,%d", crop.left, crop.top, crop.right, crop.bottom, dst.left,
+                 dst.top, dst.right, dst.bottom);
     }
     if (cfg.hdr && hdr_dirty.exchange(false)) {
         swv_hdr_meta m;
@@ -594,7 +603,7 @@ extern "C" swv_session *swv_create(const swv_config *cfg) {
     s->win_h = ANativeWindow_getHeight(s->window);
 
     ANativeWindow *out_window = s->window;
-    if (s->cfg.present_mode == SWV_PRESENT_SURFACECONTROL) {
+    if (s->cfg.present_mode == SWV_PRESENT_SURFACECONTROL || s->cfg.present_mode == SWV_PRESENT_FRONTBUFFER) {
         uint64_t usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
         media_status_t st = AImageReader_newWithUsage(cfg->width, cfg->height, AIMAGE_FORMAT_PRIVATE, usage, 8,
                                                       &s->reader);
@@ -602,9 +611,23 @@ extern "C" swv_session *swv_create(const swv_config *cfg) {
         AImageReader_getWindow(s->reader, &s->reader_window);
         AImageReader_ImageListener l{s, on_image};
         AImageReader_setImageListener(s->reader, &l);
-        s->sc = ASurfaceControl_createFromWindow(s->window, "swagvideo");
-        if (!s->sc) { SWV_LOGE("ASurfaceControl_createFromWindow failed"); swv_destroy(s); return nullptr; }
         out_window = s->reader_window;
+        if (s->cfg.present_mode == SWV_PRESENT_FRONTBUFFER) {
+            ANativeWindow_setFrameRateWithChangeStrategy(s->window, (float)s->cfg.fps,
+                                                         ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                                                         ANATIVEWINDOW_CHANGE_FRAME_RATE_ALWAYS);
+            s->fb = new swv::FrontBuffer(
+                s->window, !(cfg->flags & SWV_F_FB_DOUBLE),
+                [s](uint32_t id, int64_t t, int fd) {
+                    if (FrameRec *r = s->rec_if(id)) { r->commit = t; r->latch = t; }
+                    s->frames_presented++;
+                    if (fd >= 0) s->fence_push(id, fd, 1);
+                },
+                [s](AImage *img, int fence) { s->release_image(img, fence); });
+        } else {
+            s->sc = ASurfaceControl_createFromWindow(s->window, "swagvideo");
+            if (!s->sc) { SWV_LOGE("ASurfaceControl_createFromWindow failed"); swv_destroy(s); return nullptr; }
+        }
     } else {
         ANativeWindow_setBuffersDataSpace(s->window, stream_dataspace(*cfg));
         ANativeWindow_setFrameRateWithChangeStrategy(s->window, (float)s->cfg.fps,
@@ -781,6 +804,10 @@ extern "C" void swv_destroy(swv_session *s) {
         AMediaCodec_stop(s->codec);
         AMediaCodec_delete(s->codec);
         s->codec = nullptr;
+    }
+    if (s->fb) {
+        delete s->fb;  // joins its GL thread, gives the pending image back
+        s->fb = nullptr;
     }
     if (s->sc) {
         // hide the layer, wait for outstanding callbacks

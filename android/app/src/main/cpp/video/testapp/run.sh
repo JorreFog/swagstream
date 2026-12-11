@@ -19,6 +19,6 @@ for _ in $(seq 1 $((secs * 2 + 40))); do
 done
 A logcat -d -s swvtest:I swagvideo:* > "$outdir/$name.log"
 grep RESULT "$outdir/$name.log" | sed 's/.*RESULT/RESULT/'
-A pull /sdcard/Android/data/$pkg/files/$name.csv "$outdir/" >/dev/null 2>&1
+for f in $(A shell ls /sdcard/Android/data/$pkg/files/ | tr -d "\r" | grep -E "^${name}(_s[0-9]+|_vsync)?\.(csv|txt)$"); do A pull /sdcard/Android/data/$pkg/files/$f "$outdir/" >/dev/null 2>&1; done
 A shell am force-stop $pkg
 A shell input keyevent KEYCODE_SLEEP

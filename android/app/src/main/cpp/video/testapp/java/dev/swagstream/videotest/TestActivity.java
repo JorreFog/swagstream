@@ -10,7 +10,7 @@ import android.view.View;
 import android.view.WindowManager;
 
 /** swagstream video test: a SurfaceView (like the real client) fed by the native swagvideo path. */
-public class TestActivity extends Activity implements SurfaceHolder.Callback {
+public class TestActivity extends Activity implements SurfaceHolder.Callback2 {
     static { System.loadLibrary("swvtest"); }
 
     static native String nativeRun(Surface surface, String args, String dir);
@@ -37,9 +37,21 @@ public class TestActivity extends Activity implements SurfaceHolder.Callback {
         lp.preferMinimalPostProcessing = true;
         getWindow().setAttributes(lp);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);  // only while a run is active
-        SurfaceView sv = new SurfaceView(this);
-        sv.getHolder().addCallback(this);
-        setContentView(sv);
+        // portrait=1: the panel's native orientation (front-buffer experiment: no layer rotation allowed).
+        // takesurface=1: render into the activity window's own surface (the only app layer) instead of a SurfaceView.
+        boolean portrait = false, take = false;
+        for (String kv : args.split(" ")) {
+            if (kv.equals("portrait=1")) portrait = true;
+            else if (kv.equals("takesurface=1")) take = true;
+        }
+        if (portrait) setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        if (take) {
+            getWindow().takeSurface(this);
+        } else {
+            SurfaceView sv = new SurfaceView(this);
+            sv.getHolder().addCallback(this);
+            setContentView(sv);
+        }
         getWindow().setDecorFitsSystemWindows(false);
         lp = getWindow().getAttributes();
         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
@@ -69,6 +81,8 @@ public class TestActivity extends Activity implements SurfaceHolder.Callback {
         }, "swv-feed");
         worker.start();
     }
+
+    @Override public void surfaceRedrawNeeded(SurfaceHolder h) {}
 
     @Override public void surfaceDestroyed(SurfaceHolder h) {
         nativeStop();

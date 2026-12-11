@@ -4,6 +4,8 @@
 // Args (space separated key=value): clip=<file in externalDataPath> mode=sc|direct fps=120 secs=20
 //   novendor=1 nofence=1 noadpf=1 oneinflight=1 nolldec=1 parts=N (split each AU into N NAL-aligned parts fed
 //   over spread_us) spread_us=1000 dim=1|bright=<0..1> (opt-in dimming for unattended runs; default = user brightness, never dimmed with hdr=1) out=<name> (CSV + summary into externalDataPath)
+#include <android/choreographer.h>
+#include <android/looper.h>
 #include <android/native_window_jni.h>
 #include <fcntl.h>
 #include <media/NdkMediaExtractor.h>
@@ -155,7 +157,11 @@ std::string run() {
     cfg.fps = fps;
     cfg.bit_depth = argi("bits", 10);
     cfg.hdr = argi("hdr", 0);
-    cfg.present_mode = arg("mode", "sc") == "direct" ? SWV_PRESENT_DIRECT : SWV_PRESENT_SURFACECONTROL;
+    {
+        std::string md = arg("mode", "sc");
+        cfg.present_mode = md == "direct" ? SWV_PRESENT_DIRECT : md == "fb" ? SWV_PRESENT_FRONTBUFFER : SWV_PRESENT_SURFACECONTROL;
+    }
+    if (argi("fbdouble", 0)) cfg.flags |= SWV_F_FB_DOUBLE;
     if (argi("novendor", 0)) cfg.flags |= SWV_F_NO_VENDOR_KEYS;
     if (argi("nofence", 0)) cfg.flags |= SWV_F_NO_FENCE_KEYS;
     if (argi("noadpf", 0)) cfg.flags |= SWV_F_NO_ADPF;
@@ -286,6 +292,167 @@ std::string run() {
     return r;
 }
 
+
+// ---- M3 experiment: N vertical stripes, one decoder + one layer each ----------------------------------------
+struct Clip { std::vector<Sample> samples; std::vector<uint8_t> csd; int w = 0, h = 0; std::string mime; };
+
+bool load_clip(const std::string &path, Clip &c) {
+    int fd = open(path.c_str(), O_RDONLY);
+    if (fd < 0) return false;
+    struct stat sb;
+    fstat(fd, &sb);
+    AMediaExtractor *ex = AMediaExtractor_new();
+    AMediaExtractor_setDataSourceFd(ex, fd, 0, sb.st_size);
+    AMediaFormat *tf = AMediaExtractor_getTrackFormat(ex, 0);
+    const char *mime = nullptr;
+    AMediaFormat_getString(tf, AMEDIAFORMAT_KEY_MIME, &mime);
+    AMediaFormat_getInt32(tf, AMEDIAFORMAT_KEY_WIDTH, &c.w);
+    AMediaFormat_getInt32(tf, AMEDIAFORMAT_KEY_HEIGHT, &c.h);
+    c.mime = mime ? mime : "";
+    void *cp = nullptr;
+    size_t cl = 0;
+    if (AMediaFormat_getBuffer(tf, "csd-0", &cp, &cl) && cl) c.csd.assign((uint8_t *)cp, (uint8_t *)cp + cl);
+    AMediaExtractor_selectTrack(ex, 0);
+    std::vector<uint8_t> buf(4 << 20);
+    for (;;) {
+        ssize_t n = AMediaExtractor_readSampleData(ex, buf.data(), buf.size());
+        if (n < 0) break;
+        uint32_t fl = AMediaExtractor_getSampleFlags(ex);
+        c.samples.push_back({std::vector<uint8_t>(buf.begin(), buf.begin() + n), (fl & AMEDIAEXTRACTOR_SAMPLE_FLAG_SYNC) != 0});
+        AMediaExtractor_advance(ex);
+    }
+    AMediaFormat_delete(tf);
+    AMediaExtractor_delete(ex);
+    close(fd);
+    return !c.samples.empty();
+}
+
+// stripes=N stripe_clip=<prefix> (files <prefix>0.mp4 .. <prefix>N-1.mp4, each W/N x H): stripe k is shown at
+// x = k*winW/N. stripe_spread_us = arrival spread across the stripes (stripe k at t + spread*k/(N-1)).
+std::string run_stripes() {
+    int n = argi("stripes", 4);
+    std::string prefix = arg("stripe_clip", "clip_st");
+    std::vector<Clip> clips(n);
+    for (int k = 0; k < n; k++)
+        if (!load_clip(g_dir + "/" + prefix + std::to_string(k) + ".mp4", clips[k])) return "error=no_stripe_clip";
+    int fps = argi("fps", 120), secs = argi("secs", 10), spread_us = argi("stripe_spread_us", 0);
+    int ww = ANativeWindow_getWidth(g_win), wh = ANativeWindow_getHeight(g_win);
+    std::vector<swv_session *> ss(n, nullptr);
+    for (int k = 0; k < n; k++) {
+        swv_config cfg{};
+        cfg.window = g_win;
+        cfg.codec = clips[k].mime == "video/av01" ? SWV_CODEC_AV1 : SWV_CODEC_HEVC;
+        cfg.width = clips[k].w;
+        cfg.height = clips[k].h;
+        cfg.fps = fps;
+        cfg.bit_depth = argi("bits", 10);
+        cfg.hdr = argi("hdr", 0);
+        cfg.present_mode = SWV_PRESENT_SURFACECONTROL;
+        if (argi("noadpf", 0)) cfg.flags |= SWV_F_NO_ADPF;
+        cfg.dst_x = k * ww / n;
+        cfg.dst_y = 0;
+        cfg.dst_w = (k + 1) * ww / n - cfg.dst_x;
+        cfg.dst_h = wh;
+        ss[k] = swv_create(&cfg);
+        if (!ss[k]) {
+            for (auto *x : ss) if (x) swv_destroy(x);
+            return "error=create_failed stripe=" + std::to_string(k);
+        }
+        if (!clips[k].csd.empty()) {
+            swv_frame_meta m{};
+            swv_submit(ss[k], &m, clips[k].csd.data(), clips[k].csd.size(), SWV_IN_CODEC_CFG);
+        }
+    }
+    TLOG("stripes: %d sessions, %dx%d each, window %dx%d", n, clips[0].w, clips[0].h, ww, wh);
+    int64_t period = 1000000000LL / fps, t0 = swv::now_ns() + 50000000LL, frames = (int64_t)secs * fps;
+    int pl = argi("pl", 0), target_us = argi("target_us", 1000);
+    int64_t shift = 0, i = 0;
+    for (i = 0; i < frames && !g_quit.load(); i++) {
+        if (pl && i > 0 && i % 24 == 0) {
+            // control on the LAST stripe to latch: the frame is complete only when all stripes are
+            int64_t worst = INT64_MAX, per = 0;
+            for (auto *x : ss) {
+                swv_vsync vs;
+                if (swv_get_vsync(x, &vs) == 0 && vs.samples >= 8) {
+                    int64_t m = argi("pl_low", 0) ? vs.margin_low_us : vs.margin_us;
+                    worst = std::min(worst, m);
+                    per = vs.period_ns;
+                }
+            }
+            if (worst != INT64_MAX) {
+                int64_t e = worst * 1000 - (int64_t)target_us * 1000;
+                if (e > per / 2) e -= per;
+                shift += e / 2;
+            }
+        }
+        int64_t t = t0 + i * period + shift;
+        for (int k = 0; k < n; k++) {
+            sleep_until(t + (n > 1 ? (int64_t)spread_us * 1000 * k / (n - 1) : 0));
+            const Sample &smp = clips[k].samples[i % clips[k].samples.size()];
+            swv_frame_meta m{};
+            m.frame_id = (uint32_t)i;
+            m.host_capture_ns = t;
+            m.rx_first_ns = m.rx_last_ns = swv::now_ns();
+            swv_submit(ss[k], &m, smp.d.data(), smp.d.size(), smp.key ? SWV_IN_KEYFRAME : 0);
+        }
+    }
+    if (g_quit.load()) { for (auto *x : ss) swv_destroy(x); return "aborted"; }
+    usleep(300000);
+    std::string out = arg("out", "stripes"), r = "out=" + out + " stripes=" + std::to_string(n);
+    for (int k = 0; k < n; k++) {
+        swv_stats st;
+        swv_get_stats(ss[k], &st);
+        int lines = swv_dump_csv(ss[k], (g_dir + "/" + out + "_s" + std::to_string(k) + ".csv").c_str());
+        char b[400];
+        snprintf(b, sizeof b, " | s%d dec=%llu shown=%llu dropped=%llu decode_ms=%.2f/%.2f/%.2f total_ms=%.2f/%.2f/%.2f csv=%d",
+                 k, (unsigned long long)st.frames_decoded, (unsigned long long)st.frames_presented,
+                 (unsigned long long)st.frames_dropped, st.decode_p50, st.decode_p95, st.decode_p99, st.total_p50,
+                 st.total_p95, st.total_p99, lines);
+        r += b;
+    }
+    for (auto *x : ss) swv_destroy(x);
+    return r;
+}
+
+// Vsync recorder (vsync=1): AChoreographer frame times on a looper thread, written to <out>_vsync.txt. Gives
+// the display refresh grid so SurfaceControl present fences and front-buffer GPU-done times can be compared
+// against the same vsyncs.
+struct VsyncRec {
+    std::thread th;
+    std::atomic<bool> stop{false};
+    std::atomic<ALooper *> looper{nullptr};
+    std::mutex mu;
+    std::vector<int64_t> ts;
+    static void cb(int64_t t, void *d) {
+        VsyncRec *v = (VsyncRec *)d;
+        {
+            std::lock_guard<std::mutex> l(v->mu);
+            v->ts.push_back(t);
+        }
+        if (!v->stop.load()) AChoreographer_postFrameCallback64(AChoreographer_getInstance(), cb, v);
+    }
+    void start() {
+        th = std::thread([this] {
+            ALooper *lp = ALooper_prepare(0);
+            ALooper_acquire(lp);
+            looper = lp;
+            AChoreographer_postFrameCallback64(AChoreographer_getInstance(), cb, this);
+            while (!stop.load()) ALooper_pollOnce(100, nullptr, nullptr, nullptr);
+            ALooper_release(lp);
+        });
+    }
+    void finish(const std::string &path) {
+        stop = true;
+        if (ALooper *lp = looper.load()) ALooper_wake(lp);
+        if (th.joinable()) th.join();
+        FILE *f = fopen(path.c_str(), "w");
+        if (!f) return;
+        std::lock_guard<std::mutex> l(mu);
+        for (int64_t t : ts) fprintf(f, "%lld\n", (long long)t);
+        fclose(f);
+    }
+};
+
 }  // namespace
 
 extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *) {
@@ -308,7 +475,11 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_swagstream_videotest_TestActivity_
     // seq=clip:hdr:secs,clip:hdr:secs,... : consecutive sessions on the same window (mid-session switch test)
     std::string r;
     std::string seq = arg("seq", "");
-    if (seq.empty()) {
+    VsyncRec vrec;
+    if (argi("vsync", 0)) vrec.start();
+    if (argi("stripes", 0) > 0) {
+        r = run_stripes();
+    } else if (seq.empty()) {
         r = run();
     } else {
         std::string base = arg("out", "run");
@@ -329,6 +500,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_dev_swagstream_videotest_TestActivity_
             i = j + 1;
         }
     }
+    if (argi("vsync", 0)) vrec.finish(g_dir + "/" + arg("out", "run") + "_vsync.txt");
     ANativeWindow_release(g_win);
     g_win = nullptr;
     return env->NewStringUTF(r.c_str());

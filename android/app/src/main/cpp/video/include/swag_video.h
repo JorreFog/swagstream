@@ -31,6 +31,10 @@ enum swv_present_mode {
     /* MediaCodec renders straight into the window (SurfaceView); releaseOutputBuffer(render) on output.
      * Fallback; present times only from dumpsys SurfaceFlinger --latency. */
     SWV_PRESENT_DIRECT = 1,
+    /* M3 EXPERIMENT: GPU draws each decoded frame, rotated, into a single-buffered auto-refresh EGL surface on
+     * the window (portrait window, must be the only app layer). FrameRec.present = GPU-done time (the pixels
+     * are in the scanned-out buffer), not a display present fence. SDR only. */
+    SWV_PRESENT_FRONTBUFFER = 2,
 };
 
 /* swv_config.flags */
@@ -42,6 +46,7 @@ enum swv_present_mode {
 #define SWV_F_SW_FALLBACK_OK   (1u << 5) /* allow a software decoder if no hardware one configures */
 #define SWV_F_PRIO_REALTIME    (1u << 6) /* also send KEY_PRIORITY=0 (real-time) - experiment */
 #define SWV_F_NO_OPRATE        (1u << 7) /* do not send KEY_OPERATING_RATE - experiment */
+#define SWV_F_FB_DOUBLE        (1u << 8) /* FRONTBUFFER mode: keep the EGL surface double buffered (control run) */
 
 /* HDR10 static metadata (SMPTE ST 2086 mastering display + CTA-861.3 content light level).
  * Chromaticities are CIE 1931 x,y; luminances in cd/m2. max_cll / max_fall 0 = unknown. */
@@ -66,6 +71,9 @@ typedef struct swv_config {
     /* HDR10 metadata from the host (hdr=1). NULL = defaults: BT.2020 primaries, D65, mastering 0.005-420 nits
      * (the host tone-maps to the Odin panel, docs/design/HDR.md), CLL/FALL unknown. Copied. */
     const swv_hdr_meta *hdr_meta;
+    /* Destination rectangle in window pixels (SURFACECONTROL mode). dst_w == 0 = the whole window. Used for the
+     * M3 stripe experiment: N sessions on one window, each showing a vertical stripe. */
+    int dst_x, dst_y, dst_w, dst_h;
 } swv_config;
 
 /* Switching HDR <-> SDR mid-session: swv_destroy() + swv_create() with the new config on the same window

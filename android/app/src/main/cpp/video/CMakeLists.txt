@@ -5,6 +5,7 @@ add_library(swagvideo STATIC
     swv_session.cpp
     swv_util.cpp
     swv_marker.cpp
+    swv_frontbuffer.cpp
 )
 target_include_directories(swagvideo PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(swagvideo PRIVATE cxx_std_20)
